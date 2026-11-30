@@ -34,7 +34,7 @@ internal class OnlineReaderRepository(context: Context, private val session: Wor
     private val binding = Mutex()
     private val freshPages = java.util.concurrent.ConcurrentHashMap<String, List<SourcePageResource>>()
     // Encoded files survive paging and chapter changes for this reader entry, not in bitmap RAM.
-    private val downloadedPaths = mutableMapOf<String,String>()
+    private val downloadedPaths = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, String>()
     private val downloadFiles = DownloadFiles(File(data.directory(PrototypeWorld.SFW), "downloads"))
     companion object {
         private val prepared = mutableSetOf<String>()
@@ -60,7 +60,7 @@ internal class OnlineReaderRepository(context: Context, private val session: Wor
                 active()
                 if(!job.pages.indices.all { downloadFiles.valid(job,it) }) throw IOException("已下载章节缺失或校验失败，请在下载队列删除此副本后重新下载")
                 val context=identity.sourceContext(sourceId)
-                job.pages.forEachIndexed { index,p -> downloadedPaths["$chapterId:${p.id}"]=downloadFiles.file(job,index).path }
+                job.pages.forEachIndexed { index, page -> downloadedPaths[chapterId to page.id] = downloadFiles.file(job, index).path }
                 downloadedResources(job,context).also { ensureActive(); active() }
             }
         }
@@ -126,7 +126,7 @@ internal class OnlineReaderRepository(context: Context, private val session: Wor
         catch(e: Exception) { file.close(); throw e }
     }
     private suspend fun path(page: SourcePageResource): String {
-        downloadedPaths["${page.chapterId}:${page.id}"]?.let { if(!File(it).isFile) throw IOException("下载副本已移除"); return it }
+        downloadedPaths[page.chapterId to page.id]?.let { if(!File(it).isFile) throw IOException("下载副本已移除"); return it }
         return file(page)
     }
     private fun imageKey(page: SourcePageResource) = ResourceKey(imageOwner, "${page.chapterId.length}:${page.chapterId}${page.id}")

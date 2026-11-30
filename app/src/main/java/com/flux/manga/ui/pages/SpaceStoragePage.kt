@@ -54,8 +54,8 @@ internal class SpaceStorageModel(app: Application, private val session: WorldSes
                     if (active()) mutable.value = state.value.copy(result = result)
                 }
                 if (choice != null) {
+                    if (choice.covers || choice.privateResources) session.clearPageCovers()
                     val result = store.clear(choice)
-                    session.clearPageCovers()
                     if (active()) mutable.value = state.value.copy(result = result)
                 }
                 val usage = store.usage()

@@ -113,14 +113,18 @@ class CbzLibrary(private val store: WorldDataStore, private val output: (File) -
         checkWorld(world)
         lock.withLock {
             recover()
-            store.localData { dao -> dao.localBooks().map { MangaCard(key(it), it.title, dao.localPages(it.sourceId, it.mangaId).size, available(it), it.favorite, dao.progress(it.sourceId, it.mangaId), it.importedAt,
-                ComicInfo(it.metadataTitle, it.author, it.volume, it.summary)) } }
+            store.localData { dao ->
+                val progress = dao.localProgressRows().associateBy { it.sourceId to it.mangaId }
+                dao.localBookSummaries().map { (book, count) ->
+                    MangaCard(key(book), book.title, count, available(book), book.favorite, progress[book.sourceId to book.mangaId],
+                        book.importedAt, ComicInfo(book.metadataTitle, book.author, book.volume, book.summary))
+                }
+            }
         }
     }
     suspend fun detail(key: MangaKey): MangaDetail? = withContext(Dispatchers.IO) {
         checkWorld(key.world)
         lock.withLock {
-            recover()
             store.localData { dao -> dao.localBook(key.sourceId, key.mangaId)?.let { book ->
                 val pages = dao.localPages(key.sourceId, key.mangaId).map {
                     PageResource(key, "cbz-1", it.entryName, it.ordinal, it.entryName, it.mimeType, it.width, it.height)
@@ -208,7 +212,6 @@ class CbzLibrary(private val store: WorldDataStore, private val output: (File) -
     suspend fun cover(key: MangaKey): Bitmap? = withContext(Dispatchers.IO) {
         checkWorld(key.world)
         lock.withLock {
-            recover()
             val input = store.localData { dao ->
                 dao.localBook(key.sourceId, key.mangaId)?.let { book ->
                     book to (book.coverPageId?.let { dao.localPage(key.sourceId, key.mangaId, it)

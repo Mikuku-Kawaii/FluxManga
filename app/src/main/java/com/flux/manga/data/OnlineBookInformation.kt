@@ -72,6 +72,12 @@ internal class OnlineBookInformationStore(private val data: WorldDataStore, priv
     suspend fun readAll(books: List<OnlineBook>) = db.transaction(::active) { rows ->
         books.mapNotNull { book -> rows.readInfo(book.sourceId, book.mangaId)?.let { (book.sourceId to book.mangaId) to it } }.toMap()
     }
+    suspend fun readContentUpdates(keys: List<MangaKey>) = db.transaction(::active) { rows ->
+        keys.filter { it.world == identity.world }.mapNotNull { key ->
+            rows.readInfo(key.sourceId, key.mangaId)?.takeIf { it.contentUpdated && it.detailsReady }
+                ?.updated?.takeIf(String::isNotBlank)?.let { key to it }
+        }.toMap()
+    }
     private fun AccountImportRows.writeInfo(source: String, id: String, value: OnlineBookInformation): OnlineBookInformation {
         // Do not resurrect a book removed while its detail request was in flight.
         if (book(source, id) == null) return value
@@ -106,6 +112,10 @@ internal class OnlineBookInformationStore(private val data: WorldDataStore, priv
         val info = rows.readInfo(source, id) ?: OnlineBookInformation(book.title, detailsReady = false)
         val groups = if (source == PublicWebSite.MANHUAGUI.sourceId) publicChapterGroups(source, ids.distinct()) else mapOf(group to ids.distinct())
         rows.writeInfo(source, id, info.copy(chapterGroups = info.chapterGroups + groups, chaptersKnown = true))
+    }
+    suspend fun coverOrLoad(source: String, id: String, fetch: suspend () -> Bitmap): Bitmap {
+        if (!active()) throw CancellationException()
+        return session.pageCovers().get(source, id, readCached = { cover(source, id) }, load = fetch)
     }
     suspend fun cover(source: String, id: String): Bitmap? {
         val bytes = data.resource(informationCover(identity.world, source, id), ::active)
@@ -236,12 +246,13 @@ internal class OnlineBookInformationLoader(private val app: Application, private
                         output.toByteArray()
                     }
                 } } finally { bitmap.recycle() }
+                session.pageCovers().cancelPending(source, id)
                 try { data.putResource(informationCover(identity.world, source, id), bytes, ::active) }
                 finally { bytes.fill(0) }
                 session.pageCovers().remove(source, id)
             } else {
                 // Share the visible card's decode/download instead of decoding twice or fetching in parallel.
-                library.cover(source, id)
+                library.cover(source, id, awaitStored = true)
             }
             current = current.copy(coverReady = true)
         } catch (cancelled: CancellationException) { throw cancelled }

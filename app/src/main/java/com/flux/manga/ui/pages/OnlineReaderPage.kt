@@ -1,7 +1,6 @@
 package com.flux.manga.ui.pages
 
 import android.app.Application
-import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -55,11 +54,9 @@ internal data class OnlineReaderState(
     val chapters: List<SourceChapter> = emptyList(), val chapterNext: SourceContinuation = SourceContinuation.Next(SourcePageRequest.Start),
     val boundaryMessage: String? = null, val chapterBusy: Boolean = false, val chapterError: String? = null, val offlineIds: Set<String> = emptySet(),
     val nextBusy: Boolean = false, val nextError: String? = null, val atSeriesEnd: Boolean = false,
-    val cacheNotice: String? = null,
+    val nextRequested: Boolean = false,
+    val cacheNotice: String? = null, val storagePaused: Boolean = false,
 )
-
-internal data class OnlineReaderBitmapKey(val chapter: String, val page: String, val width: Int,
-    val top: Int, val bottom: Int?)
 
 internal class OnlineReaderModel(app: Application, val session: WorldSession, private val sourceId: String,
     mangaId: String, private val requestedChapter: String?, private val savedState: SavedStateHandle, val offlineOnly: Boolean = false,
@@ -102,8 +99,14 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
     private var retryResume = true
     private var retryDirection: Int? = null
     private var nextJob: Job? = null
+    private var resolvingNextDirectory = false
     private var nextTicket = 0L
     private var nextAttempt: String? = null
+    private var nextPriority: ContentPriorityContext? = null
+    private var viewport: ReaderImageViewport? = null
+    private var nearbyOnly = true
+    private var displayedChapter: String? = null
+    private var bufferedChapter: String? = null
     private var terminalChapter: String? = null
     private var endViewportKey: String? = null
     private var pendingEnd: SourcePageResource? = null
@@ -111,6 +114,7 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
     private val bookInformation = OnlineBookInformationStore(data, session)
     fun endPageShown(page: SourcePageResource?, top: Int = 0) {
         endViewportKey = page?.let { "${it.chapterId}:${it.id}:$top" }
+        if (page != null && displayedSpreadTail(state.value) != null) prefetchNext(continuousReading)
         recordBookEnd()
     }
     private fun recordBookEnd() {
@@ -125,90 +129,75 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
     }
     private var continuousReading = true
     private fun pageIdentity(page: SourcePageResource) = "${page.chapterId}:${page.id}"
-    private val bitmaps = DisplayBitmapStore<OnlineReaderBitmapKey>(reader = true)
-    private val previews = DisplayBitmapStore<OnlineReaderBitmapKey>(reader = true, preview = true)
-    fun cachedBitmap(key: OnlineReaderBitmapKey): Bitmap? =
-        if (repository.isActive() && (!privateContent || session.state.value.foreground)) bitmaps.get(key) else null
-    fun cachedPreview(key: OnlineReaderBitmapKey): Bitmap? =
-        if (repository.isActive() && (!privateContent || session.state.value.foreground)) previews.get(key) else null
     private val previewPrefix = if (isJmSource(sourceId)) "preview-jm-v2" else "preview"
-    private fun previewKey(key: OnlineReaderBitmapKey) = ResourceKey(
+    private fun previewKey(key: ReaderBitmapKey) = ResourceKey(
         SampleKey(identity.world, mangaKey.sourceId, mangaKey.mangaId),
         "$previewPrefix:${key.chapter.length}:${key.chapter}${key.page.length}:${key.page}:${key.width}:${key.top}:${key.bottom}")
-    suspend fun preview(key: OnlineReaderBitmapKey): Bitmap? {
-        cachedPreview(key)?.let { return it }
-        val epoch = session.state.value.visibilityEpoch
-        val bytes = previewFiles.read(previewKey(key)) {
-            repository.isActive() && session.state.value.foreground && session.state.value.visibilityEpoch == epoch
-        } ?: return null
-        return try { withContext(Dispatchers.Default) {
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        }?.also {
-            currentCoroutineContext().ensureActive(); repository.active()
-            if (!session.state.value.foreground || session.state.value.visibilityEpoch != epoch) throw CancellationException()
-            previews.put(key, it)
-        } } finally { bytes.fill(0) }
+    private fun activeEpoch(): Long? = session.state.value.let {
+        if (it.foreground && repository.isActive()) it.visibilityEpoch else null
     }
-    private val imageWork = mutableMapOf<OnlineReaderBitmapKey, Deferred<Bitmap>>()
-    private val imagePriorities = mutableMapOf<OnlineReaderBitmapKey, ContentPriority>()
-    suspend fun image(page: SourcePageResource, key: OnlineReaderBitmapKey): Bitmap {
-        cachedBitmap(key)?.let { return it }
-        val priority = currentCoroutineContext()[ContentPriorityContext] ?: ContentPriorityContext(ContentPriority.READER)
-        if (priority.priority == ContentPriority.READER && imagePriorities[key] != ContentPriority.READER) {
-            imageWork.remove(key)?.cancel()
-        }
-        val task = imageWork[key]?.takeUnless { it.isCancelled } ?: viewModelScope.async(priority, start = CoroutineStart.LAZY) {
-            decodeImage(page, key)
-        }.also { created ->
-            imageWork[key] = created
-            imagePriorities[key] = priority.priority
-            created.invokeOnCompletion { if (imageWork[key] === created) { imageWork.remove(key); imagePriorities.remove(key) } }
-        }
-        task.start()
-        try { return task.await() }
-        catch (cancelled: CancellationException) {
-            if (priority.priority != ContentPriority.READER && imageWork[key] === task) task.cancel()
-            throw cancelled
-        }
+    private val images = ReaderTileImages(viewModelScope, previewFiles, ::previewKey, ::activeEpoch) { failure ->
+        if (failure is ReaderStorageFullException) prefetchFailed(failure)
+        else mutable.value = state.value.copy(cacheNotice = "预览缓存未保存，当前图片仍可阅读；请检查剩余空间")
     }
-    private suspend fun decodeImage(page: SourcePageResource, key: OnlineReaderBitmapKey): Bitmap {
-        cachedBitmap(key)?.let { return it }
-        val epoch = session.state.value.visibilityEpoch
-        val bitmap = repository.image(page, key.width, key.top, key.bottom)
-        try {
-            val preview = if (key.bottom != null && cachedPreview(key) == null) withContext(Dispatchers.Default) {
-                val width = minOf(160, bitmap.width)
-                Bitmap.createScaledBitmap(bitmap, width, (bitmap.height.toLong() * width / bitmap.width).toInt().coerceAtLeast(1), true)
-            } else null
-            currentCoroutineContext().ensureActive(); repository.active()
-            if (privateContent && (!session.state.value.foreground || session.state.value.visibilityEpoch != epoch)) throw CancellationException()
-            if (preview != null) {
-                val bytes = withContext(Dispatchers.Default) {
-                    java.io.ByteArrayOutputStream().use { output ->
-                        check(preview.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, output))
-                        output.toByteArray()
-                    }
-                }
-                try { previewFiles.write(previewKey(key), bytes) {
-                    repository.isActive() && session.state.value.foreground && session.state.value.visibilityEpoch == epoch
-                } } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: IOException) { mutable.value = state.value.copy(cacheNotice = "预览缓存未保存，当前图片仍可阅读；请检查剩余空间") }
-                finally { bytes.fill(0) }
-            }
-            currentCoroutineContext().ensureActive(); repository.active()
-            if (!session.state.value.foreground || session.state.value.visibilityEpoch != epoch) throw CancellationException()
-            if (preview != null) previews.put(key, preview)
-            bitmaps.put(key, bitmap)
-            return bitmap
-        } catch (failure: Throwable) {
-            bitmap.recycle()
-            throw failure
+    fun cachedBitmap(key: ReaderBitmapKey) = images.cached(key)
+    fun cachedPreview(key: ReaderBitmapKey, spreadWidth: Int? = null) = images.cachedPreview(key, spreadWidth)
+    suspend fun preview(key: ReaderBitmapKey) = images.preview(key)
+    suspend fun image(page: SourcePageResource, key: ReaderBitmapKey) = images.image(key) {
+        val pageKey = page.chapterId to page.id
+        if (sizing.contains(pageKey)) preparePage(page)
+        try { repository.image(page, key.width, key.top, key.bottom) }
+        catch (failure: IOException) { encodedSizes.remove(pageKey); throw failure }
+    }
+
+    private val sizing = ReaderRequests<Pair<String, String>, Pair<Int, Int>>(viewModelScope)
+    private val encodedSizes = mutableMapOf<Pair<String, String>, Pair<Int, Int>>()
+    suspend fun preparePage(page: SourcePageResource, publishSize: Boolean = true): SourcePageResource {
+        val key = page.chapterId to page.id
+        val size = encodedSizes[key] ?: sizing.get(key) {
+            val epoch = activeEpoch() ?: throw CancellationException()
+            val measured = repository.dimensions(page)
+            currentCoroutineContext().ensureActive()
+            if (activeEpoch() != epoch) throw CancellationException()
+            encodedSizes[key] = measured
+            measured
+        }
+        if (publishSize) dimensions(page, size)
+        return if (page.width == size.first.toUInt() && page.height == size.second.toUInt()) page
+            else page.copy(width = size.first.toUInt(), height = size.second.toUInt())
+    }
+
+    fun prefetchFailed(failure: Exception) {
+        if (gallery && isGalleryLimited(failure)) {
+            galleryPrefetchAfter = android.os.SystemClock.elapsedRealtime() + 60_000L
+        }
+        if (failure is ReaderStorageFullException) mutable.value = state.value.copy(cacheNotice = failure.message, storagePaused = true)
+    }
+    fun retryStorage() {
+        if (state.value.storagePaused) {
+            nextAttempt = null
+            mutable.value = state.value.copy(cacheNotice = null, storagePaused = false)
         }
     }
+    private fun prefetchPaused() = state.value.storagePaused || (gallery && android.os.SystemClock.elapsedRealtime() < galleryPrefetchAfter)
+
+    private fun canWarm(index: Int) = !prefetchPaused() && (!nearbyOnly || index in (state.value.index - 2)..(state.value.index + 2))
+
+    suspend fun warmPagedPage(index: Int, page: SourcePageResource, width: Int) {
+        if (canWarm(index)) image(page, ReaderBitmapKey(page.chapterId, page.id, width, 0, null))
+    }
+
+    suspend fun warmTile(tile: OnlineTile, width: Int, previewOnly: Boolean) {
+        if (!canWarm(tile.index)) return
+        if (tile.bottom == null) { preparePage(tile.page); return }
+        val key = tile.bitmapKey(width)
+        if (previewOnly) images.warmPreview(key) { repository.image(tile.page, READER_PREVIEW_WIDTH, tile.top, tile.bottom) }
+        else image(tile.page, key)
+    }
+
     /** Cache only the chapter the reader has entered, without decoding full-size bitmaps. */
     suspend fun prefetchCurrentChapter(nearbyOnly: Boolean = false) {
-        if (offlineOnly) return
-        if (gallery && android.os.SystemClock.elapsedRealtime() < galleryPrefetchAfter) return
+        if (offlineOnly || prefetchPaused()) return
         val initial = state.value
         val chapter = initial.pages.getOrNull(initial.index)?.chapterId ?: return
         val nearby = (initial.index - 2)..(initial.index + 2)
@@ -221,24 +210,18 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
         }
         while (remaining.isNotEmpty()) {
             currentCoroutineContext().ensureActive(); active()
+            if (prefetchPaused()) return
             // Reprioritize after a seek; once the later pages are cached, fill earlier gaps.
             val ordinal = state.value.pages[state.value.index].ordinal
             val page = remaining.firstOrNull { it.ordinal >= ordinal } ?: remaining.first()
             try {
                 // Every repository fetches/caches the encoded image before reading its bounds.
-                val size = withContext(ContentPriorityContext(ContentPriority.CHAPTER)) { repository.dimensions(page) }
+                withContext(ContentPriorityContext(ContentPriority.CHAPTER)) { preparePage(page) }
                 currentCoroutineContext().ensureActive(); active()
-                dimensions(page, size)
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (full: ReaderStorageFullException) {
-                mutable.value = state.value.copy(cacheNotice = full.message)
-                return
-            }
             catch (failure: Exception) {
-                if (gallery && isGalleryLimited(failure)) {
-                    galleryPrefetchAfter = android.os.SystemClock.elapsedRealtime() + 60_000L
-                    return
-                }
+                prefetchFailed(failure)
+                if (prefetchPaused()) return
                 // A speculative failure must not block other pages. The page's existing
                 // foreground loader reports the actual error and offers image retry.
             }
@@ -247,62 +230,201 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
         }
     }
     private fun stopPrefetch() {
-        nextTicket++; nextJob?.cancel(); nextJob = null; nextAttempt = null
-        mutable.value = state.value.copy(nextBusy = false)
+        nextTicket++
+        nextJob?.cancel()
+        nextJob = null
+        nextPriority = null
+        nextAttempt = null
+        mutable.value = state.value.copy(chapterBusy = state.value.chapterBusy && !resolvingNextDirectory,
+            nextBusy = false, nextRequested = false, nextError = null)
+        resolvingNextDirectory = false
     }
-    /** Prepare only the next chapter, near its boundary. Never writes reading progress. */
-    fun prefetchNext(continuous: Boolean, retry: Boolean = false) {
-        if (continuousReading != continuous) { stopPrefetch(); continuousReading = continuous }
-        if (!continuous) {
-            val current = state.value
-            val chapter = current.pages.getOrNull(current.index)?.chapterId ?: return
-            val end = current.pages.indexOfLast { it.chapterId == chapter }
-            if (end < current.pages.lastIndex) mutable.value = state.value.copy(pages = current.pages.take(end + 1), nextError = null,
-                atSeriesEnd = terminalChapter == chapter)
+
+    fun configurePreload(view: ReaderImageViewport, nearby: Boolean, continuous: Boolean) {
+        if (viewport != view || nearbyOnly != nearby || continuousReading != continuous) {
+            val requested = state.value.nextRequested && continuous
+            stopPrefetch()
+            if (requested) mutable.value = state.value.copy(nextRequested = true)
+            viewport = view
+            nearbyOnly = nearby
+            continuousReading = continuous
         }
+        prefetchNext(continuous)
+    }
+
+    fun stripBuffered(chapter: String) {
+        if (chapter != bufferedChapter && state.value.pages.getOrNull(state.value.index)?.chapterId == chapter) {
+            bufferedChapter = chapter
+            prefetchNext(continuousReading)
+        }
+    }
+
+    private suspend fun prepareDisplayPage(page: SourcePageResource, view: ReaderImageViewport, index: Int, count: Int,
+        fraction: Float = 0f): SourcePageResource {
+        val sized = if (view.strip) preparePage(page) else page
+        image(sized, displayKey(sized, view, index, count, fraction))
+        return sized
+    }
+
+    private fun displayKey(page: SourcePageResource, view: ReaderImageViewport, index: Int, count: Int, fraction: Float = 0f): ReaderBitmapKey {
+        val top = if (view.strip) onlineTileTop(page, fraction) else 0
+        val bottom = if (view.strip) minOf(requireNotNull(page.height).toLong(), top.toLong() + onlineTileStep(requireNotNull(page.width).toInt())).toInt() else null
+        return ReaderBitmapKey(page.chapterId, page.id, pagedImageWidth(view.width, index, count, view.spread), top, bottom)
+    }
+
+    private fun displayedSpreadTail(current: OnlineReaderState): SourcePageResource? {
+        if (!continuousReading || viewport?.spread != true || current.pages.isEmpty()) return null
+        val last = current.pages.last()
+        if (current.index / 2 != current.pages.lastIndex / 2 || last.chapterId == current.pages[current.index].chapterId) return null
+        val key = "${pageIdentity(last)}:0"
+        return last.takeIf { key == endViewportKey && key in loadedTiles }
+    }
+
+    /** Only the immediate successor can be appended. Its first drawable region releases the boundary. */
+    fun prefetchNext(continuous: Boolean, retry: Boolean = false) {
+        val view = viewport ?: return
+        val generation = activeEpoch() ?: return
+        if (retry) retryStorage()
         val current = state.value
-        if (current.loading || current.pages.isEmpty() || !repository.isActive() || !session.state.value.foreground) return
-        val last = current.pages.last().chapterId
-        if (current.pages[current.index].chapterId != last || current.pages.lastIndex - current.index > 3 ||
-            nextJob?.isActive == true || current.chapterBusy) return
-        if (terminalChapter == last) { mutable.value = current.copy(atSeriesEnd = true); recordBookEnd(); return }
-        if (!retry && nextAttempt == last) return
-        nextAttempt = last
+        if (current.loading || current.pages.isEmpty() || view.width <= 0) return
+        val anchorChapter = current.pages[current.index].chapterId
+        // A one-page successor can fit beside the anchor. Prepare from that chapter
+        // once its last page is on screen, without changing the selected page or progress.
+        val chapter = if (continuous) displayedSpreadTail(current)?.chapterId ?: anchorChapter else anchorChapter
+        val end = current.pages.indexOfLast { it.chapterId == chapter }
+        if (end < current.pages.lastIndex) {
+            if (continuous) return
+            mutable.value = current.copy(pages = current.pages.take(end + 1), atSeriesEnd = terminalChapter == chapter)
+        }
+        val remaining = end - current.index
+        val requested = state.value.nextRequested
+        val ready = displayedChapter == anchorChapter && (!view.strip || bufferedChapter == chapter)
+        if (!requested) {
+            if (continuous && !retry && displayedChapter != anchorChapter) return
+            if (nearbyOnly && remaining > 1) return
+            if (remaining > 3 && (!continuous || !ready)) return
+            if (prefetchPaused() && !retry) return
+        }
+        if (nextJob?.isActive == true) {
+            if (requested || remaining <= 3) nextPriority?.let { ContentRequests.promote(it, if (requested) ContentPriority.READER else ContentPriority.NEIGHBOR) }
+            return
+        }
+        if (current.chapterBusy) return
+        if (terminalChapter == chapter) {
+            if (!state.value.atSeriesEnd || requested) mutable.value = state.value.copy(atSeriesEnd = true, nextRequested = false)
+            recordBookEnd()
+            return
+        }
+        if (!retry && nextAttempt == chapter) return
+        nextAttempt = chapter
         val ticket = ++nextTicket
-        mutable.value = current.copy(nextBusy = true, nextError = null)
-        nextJob = viewModelScope.launch {
+        val priority = ContentPriorityContext(if (requested) ContentPriority.READER else if (remaining <= 3) ContentPriority.NEIGHBOR else ContentPriority.CHAPTER)
+        nextPriority = priority
+        mutable.value = state.value.copy(nextBusy = true, nextError = null)
+        nextJob = viewModelScope.launch(priority) {
             try {
                 val caller = currentCoroutineContext()
                 fun active() {
                     caller.ensureActive(); repository.active()
-                    if (ticket != nextTicket || !session.state.value.foreground) throw CancellationException()
+                    if (ticket != nextTicket || activeEpoch() != generation) throw CancellationException()
                 }
                 val directory = if (offlineOnly) ReaderDirectory(repository.completeOfflineCatalog(), SourceContinuation.End)
                     else ReaderDirectory(state.value.chapters, state.value.chapterNext)
-                val target = adjacentReaderChapter(mangaKey, last, 1, directory, repository::chapters,
+                val target = adjacentReaderChapter(mangaKey, chapter, 1, directory, fetch = { request ->
+                    resolvingNextDirectory = true
+                    mutable.value = state.value.copy(chapterBusy = true, chapterError = null)
+                    try { repository.chapters(request) }
+                    finally {
+                        if (ticket == nextTicket) {
+                            resolvingNextDirectory = false
+                            mutable.value = state.value.copy(chapterBusy = false)
+                        }
+                    }
+                },
                     publish = { active(); mutable.value = state.value.copy(chapters = it.chapters, chapterNext = it.next) }, active = ::active)
-                if (target == null) { terminalChapter = last; mutable.value = state.value.copy(atSeriesEnd = true); recordBookEnd(); return@launch }
+                if (target == null) {
+                    terminalChapter = chapter
+                    if (state.value.nextRequested) retryDirection = null
+                    mutable.value = state.value.copy(atSeriesEnd = true, nextRequested = false)
+                    recordBookEnd()
+                    return@launch
+                }
                 if (!continuous) return@launch
                 if (offlineOnly && target.id !in repository.offlineIds()) throw IOException("下一话尚未下载，可从目录选择已下载章节")
                 val pages = repository.pages(target.id)
                 active()
                 require(pages.isNotEmpty() && pages.all { it.manga == mangaKey && it.chapterId == target.id }) { "下一话正文为空或身份不匹配" }
-                val warmed = pages.toMutableList()
-                pages.take(3).forEachIndexed { index, page ->
-                    val size = repository.dimensions(page); active()
-                    warmed[index] = page.copy(width = size.first.toUInt(), height = size.second.toUInt())
-                }
+                val entry = state.value.pages.size
+                val first = prepareDisplayPage(pages.first(), view, entry, entry + pages.size)
                 active()
-                // Append without replacing the current list/viewport or clearing its image cache.
-                mutable.value = state.value.copy(pages = state.value.pages + warmed, nextError = null)
+                val jump = state.value.nextRequested && state.value.pages[state.value.index].chapterId == chapter
+                val prepared = pages.toMutableList().also { it[0] = first }
+                mutable.value = state.value.copy(pages = state.value.pages + prepared, nextRequested = false, nextError = null)
+                if (jump) { retryDirection = null; position(entry) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                if (ticket == nextTicket && repository.isActive()) mutable.value = state.value.copy(nextError = readerError(error))
+                if (ticket == nextTicket && repository.isActive()) {
+                    prefetchFailed(error)
+                    mutable.value = state.value.copy(nextError = readerError(error))
+                }
             } finally {
                 if (ticket == nextTicket) mutable.value = state.value.copy(nextBusy = false)
             }
         }
     }
+
+    /** Once the boundary is usable, warm two screens and fill the remaining encoded pages on disk. */
+    suspend fun warmNextChapter(chapter: String, view: ReaderImageViewport) {
+        val generation = activeEpoch() ?: return
+        val pages = state.value.pages
+        val start = pages.indexOfFirst { it.chapterId == chapter }
+        if (start < 0) return
+        var remainingHeight = view.height.toLong() * 2
+        for (index in start until pages.size) {
+            val page = pages[index]
+            if (page.chapterId != chapter) break
+            currentCoroutineContext().ensureActive()
+            if (activeEpoch() != generation || nearbyOnly || prefetchPaused()) return
+            try {
+                if (remainingHeight > 0) {
+                    withContext(ContentPriorityContext(ContentPriority.NEIGHBOR)) {
+                        if (view.strip) {
+                            val sized = preparePage(page)
+                            for (tile in onlineTiles(listOf(sized))) {
+                                if (remainingHeight <= 0) break
+                                image(sized, tile.bitmapKey(view.width))
+                                remainingHeight -= requireNotNull(tile.displayHeight(view.width))
+                            }
+                        } else {
+                            image(page, displayKey(page, view, index, pages.size))
+                            if (!view.spread || index % 2 == 1 || index == pages.lastIndex) remainingHeight -= view.height
+                        }
+                    }
+                } else {
+                    if (offlineOnly) return
+                    // Far-ahead sizes can be applied together without relaying out the current strip per file.
+                    withContext(ContentPriorityContext(ContentPriority.PRELOAD)) { preparePage(page, publishSize = false) }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                prefetchFailed(error)
+                if (prefetchPaused()) return
+                // Keep later pages speculative; the failed page retains its visible retry.
+                remainingHeight = 0
+            }
+            yield()
+        }
+        currentCoroutineContext().ensureActive()
+        if (activeEpoch() != generation) return
+        val current = state.value
+        val sized = current.pages.map { page ->
+            val size = if (page.chapterId == chapter) encodedSizes[chapter to page.id] else null
+            if (size == null || (page.width == size.first.toUInt() && page.height == size.second.toUInt())) page
+            else page.copy(width = size.first.toUInt(), height = size.second.toUInt())
+        }
+        if (sized != current.pages) mutable.value = current.copy(pages = sized)
+    }
+
     fun retry() {
         val target = retryChapter
         if (target != null) chapter(target, retryAtEnd, retryResume)
@@ -339,14 +461,16 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
     }
     fun cancel() {
         loadJob?.cancel()
-        mutable.value = state.value.copy(loading = false, error = "加载已取消，可重试")
+        if (state.value.nextRequested) stopPrefetch()
+        mutable.value = state.value.copy(loading = false, nextRequested = false, nextBusy = false, error = "加载已取消，可重试")
     }
     fun position(index: Int) {
         if (state.value.loading || index !in state.value.pages.indices) return
         if (!repository.isActive()) return
         val sameDisplayedPage = index == state.value.index && visibleLoaded == pageIdentity(state.value.pages[index])
         if (state.value.pages.getOrNull(state.value.index)?.chapterId != state.value.pages[index].chapterId) flush()
-        mutable.value = state.value.copy(index = index, fraction = 0f, jumpRevision = state.value.jumpRevision + 1, boundaryMessage = null)
+        mutable.value = state.value.copy(index = index, fraction = 0f, jumpRevision = state.value.jumpRevision + 1,
+            boundaryMessage = null, nextRequested = false)
         if (sameDisplayedPage) record() else visibleLoaded = null
     }
     fun settledPage(index: Int, mode: ReadingMode) {
@@ -362,6 +486,8 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
         if (changed) {
             loadedTiles.clear()
             visibleLoaded = null
+            bufferedChapter = null
+            displayedChapter = null
         }
     }
     // Do not move durable progress to an image that failed to load or was only prefetched.
@@ -370,10 +496,12 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
         if (state.value.loading || !repository.isActive()) return
         val key = "$chapterId:$pageId"
         loadedTiles.add("$key:$top")
-        if (state.value.pages.getOrNull(state.value.index)?.let(::pageIdentity) == key &&
-            (state.value.mode != ReadingMode.STRIP || onlineTileTop(state.value.pages[state.value.index], state.value.fraction) == top)) {
-            visibleLoaded = key
-            record()
+        val page = state.value.pages.getOrNull(state.value.index)
+        if (page != null && pageIdentity(page) == key &&
+            (state.value.mode != ReadingMode.STRIP || onlineTileTop(page, state.value.fraction) == top)) {
+            recordDisplayed(page)
+        } else if (displayedSpreadTail(state.value)?.let(::pageIdentity) == key) {
+            prefetchNext(continuousReading)
         }
         recordBookEnd()
     }
@@ -386,7 +514,15 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
         if (state.value.pages[state.value.index].chapterId != state.value.pages[index].chapterId) flush()
         mutable.value = state.value.copy(index = index, fraction = fraction.coerceIn(0f, .9999f))
         val page = state.value.pages[index]
-        if ("${pageIdentity(page)}:$top" in loadedTiles) { visibleLoaded = pageIdentity(page); record() } else visibleLoaded = null
+        if ("${pageIdentity(page)}:$top" in loadedTiles) recordDisplayed(page) else visibleLoaded = null
+    }
+    private fun recordDisplayed(page: SourcePageResource) {
+        visibleLoaded = pageIdentity(page)
+        record()
+        if (displayedChapter != page.chapterId) {
+            displayedChapter = page.chapterId
+            prefetchNext(continuousReading)
+        }
     }
     fun dimensions(page: SourcePageResource, size: Pair<Int, Int>) {
         val index = state.value.pages.indexOfFirst { it.id == page.id && it.chapterId == page.chapterId }
@@ -432,7 +568,7 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
         }
     }
     fun moreChapters() {
-        if (state.value.chapterBusy || state.value.nextBusy || state.value.loading || !repository.isActive()) return
+        if (state.value.chapterBusy || state.value.loading || !repository.isActive()) return
         val request = (state.value.chapterNext as? SourceContinuation.Next)?.request ?: return
         mutable.value = state.value.copy(chapterBusy = true, chapterError = null)
         chapterJob = viewModelScope.launch {
@@ -455,12 +591,43 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
     fun adjacent(direction: Int) {
         if (state.value.loading || state.value.pages.isEmpty() || !repository.isActive()) return
         chapterJob?.cancel()
+        if (!resolvingNextDirectory && state.value.chapterBusy) mutable.value = state.value.copy(chapterBusy = false)
         retryDirection = direction; retryChapter = null
         val current = state.value.pages[state.value.index].chapterId
         val currentStart = state.value.pages.indexOfFirst { it.chapterId == current }
         val currentEnd = state.value.pages.indexOfLast { it.chapterId == current }
         val buffered = if (direction > 0) currentEnd + 1 else currentStart - 1
-        if (buffered in state.value.pages.indices) { retryDirection = null; position(buffered); return }
+        if (buffered in state.value.pages.indices) {
+            val page = state.value.pages[buffered]
+            val view = viewport
+            if (direction < 0 || view == null || ((!view.strip || (page.width != null && page.height != null)) &&
+                    cachedBitmap(displayKey(page, view, buffered, state.value.pages.size)) != null)) {
+                retryDirection = null
+                position(buffered)
+            } else {
+                // The chapter was appended earlier but its first bitmap may have been evicted.
+                stopPrefetch()
+                val ticket = nextTicket
+                mutable.value = state.value.copy(loading = true, nextBusy = true, nextRequested = true, chapterBusy = false, error = null)
+                loadJob = viewModelScope.launch {
+                    try {
+                        prepareDisplayPage(page, view, buffered, state.value.pages.size)
+                        ensureActive(); repository.active()
+                        mutable.value = state.value.copy(loading = false)
+                        retryDirection = null
+                        position(buffered)
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) { if (ticket == nextTicket) mutable.value = state.value.copy(error = readerError(error)) }
+                    finally { if (ticket == nextTicket) mutable.value = state.value.copy(loading = false, nextBusy = false, nextRequested = false) }
+                }
+            }
+            return
+        }
+        if (direction > 0 && continuousReading && viewport != null) {
+            mutable.value = state.value.copy(chapterBusy = resolvingNextDirectory, nextRequested = true, error = null)
+            prefetchNext(true, retry = true)
+            return
+        }
         stopPrefetch()
         mutable.value = state.value.copy(loading = true, chapterBusy = false, error = null, boundaryMessage = null)
         loadJob = viewModelScope.launch {
@@ -504,29 +671,38 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
         val savedChapter = if (resume) repository.chapterProgress(id) else null
         val context = currentCoroutineContext()
         val pages = prepareReaderChapter(mangaKey, id,
-            save = { flush().join(); state.value.saveError == null }, fetch = { repository.pages(id) },
+            save = { flush().join(); state.value.saveError == null },
+            fetch = {
+                if (offlineOnly) repository.pages(id)
+                else state.value.pages.filter { it.chapterId == id }.ifEmpty { repository.pages(id) }
+            },
             release = repository::clearImages, active = { context.ensureActive(); repository.active() })
         if (pages == null) { mutable.value = state.value.copy(loading = false); return }
+        val anchor = chapterEntryAnchor(pages, savedChapter, resume, atEnd, state.value.mode)
+        val landing = viewport?.let { prepareDisplayPage(pages[anchor.first], it, anchor.first, pages.size, anchor.second) }
+        context.ensureActive(); repository.active()
         loadedTiles.clear(); visibleLoaded = null
         savedState["chapter"] = id
         retryChapter = null; retryDirection = null
-        val anchor = chapterEntryAnchor(pages, savedChapter, resume, atEnd, state.value.mode)
-        mutable.value = state.value.copy(pages = pages, index = anchor.first,
+        val prepared = if (landing == null || landing == pages[anchor.first]) pages else pages.toMutableList().also { it[anchor.first] = landing }
+        mutable.value = state.value.copy(pages = prepared, index = anchor.first,
             fraction = anchor.second, loading = false, error = null,
             boundaryMessage = null, nextError = null, atSeriesEnd = false, jumpRevision = state.value.jumpRevision + 1)
     }
     fun background() {
-        imageWork.values.toList().forEach { it.cancel() }; imageWork.clear(); imagePriorities.clear()
+        val switching = state.value.loading && state.value.pages.isNotEmpty()
         stopPrefetch()
-        bitmaps.evictAll()
-        previews.evictAll()
-        if (privateContent) { loadJob?.cancel(); chapterJob?.cancel(); mutable.value = state.value.copy(loading = false, chapterBusy = false) }
+        images.clear()
+        sizing.clear()
+        displayedChapter = null
+        bufferedChapter = null
+        if (privateContent || switching) { loadJob?.cancel(); chapterJob?.cancel(); mutable.value = state.value.copy(loading = false, chapterBusy = false) }
         loadedTiles.clear(); visibleLoaded = null; flush(); writer.launch { repository.clearImages() }
     }
     fun leave() { loadJob?.cancel(); chapterJob?.cancel(); mutable.value = state.value.copy(loading = false, chapterBusy = false); background() }
     override fun onCleared() {
-        bitmaps.evictAll()
-        previews.evictAll()
+        images.clear()
+        sizing.clear()
         saveDelay?.cancel()
         flush().invokeOnCompletion { writer.launch { try { repository.releaseImages() } finally { try { previewFiles.close() } finally { repository.close(); writer.cancel() } } } }
     }
@@ -587,16 +763,14 @@ internal fun OnlineReaderPage(session: WorldSession, sourceId: String, mangaId: 
         if (state.saveError != null || state.boundaryMessage != null || state.cacheNotice != null) tools = true
     }
     val currentChapter = state.pages.getOrNull(state.index)?.chapterId.orEmpty()
-    val chapterStart = state.pages.indexOfFirst { it.chapterId == currentChapter }.coerceAtLeast(0)
-    val chapterCount = state.pages.count { it.chapterId == currentChapter }
-    val nearbyOnly = model.gallery || (options.wifiChapter && !readerWifiAvailable(options.wifiChapter))
-    LaunchedEffect(model, owner, currentChapter, state.loading, sessionState.foreground, nearbyOnly, if (nearbyOnly) state.index else -1) {
-        if (!state.loading && sessionState.foreground) {
+    val chapterStart = remember(state.pages, currentChapter) { state.pages.indexOfFirst { it.chapterId == currentChapter }.coerceAtLeast(0) }
+    val chapterCount = remember(state.pages, currentChapter) { state.pages.count { it.chapterId == currentChapter } }
+    val nextChapter = state.pages.getOrNull(chapterStart + chapterCount)?.chapterId
+    val nearbyOnly = !offlineOnly && (model.gallery || (options.wifiChapter && !readerWifiAvailable(options.wifiChapter)))
+    LaunchedEffect(model, owner, currentChapter, state.loading, sessionState.foreground, nearbyOnly, state.storagePaused, if (nearbyOnly) state.index else -1) {
+        if (!state.loading && sessionState.foreground && !state.storagePaused) {
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.prefetchCurrentChapter(nearbyOnly) }
         }
-    }
-    LaunchedEffect(state.index, state.pages.size, state.loading, state.chapterBusy, options.continuous, sessionState.foreground) {
-        model.prefetchNext(options.continuous)
     }
     val openChapters: () -> Unit = {
         chaptersOpen = true; readings?.refresh(); if (state.chapters.isEmpty()) model.moreChapters()
@@ -608,20 +782,29 @@ internal fun OnlineReaderPage(session: WorldSession, sourceId: String, mangaId: 
                 state.loading || (state.error == null && state.saveError == null), leave, model::retry, model::cancel)
             if (state.pages.isNotEmpty()) ReaderCanvas(Modifier.fillMaxSize().background(WorldColors.DarkBackground)) {
                 val width = with(LocalDensity.current) { maxWidth.roundToPx() }
+                val height = with(LocalDensity.current) { maxHeight.roundToPx() }
+                val spread = readerSpreadEnabled(options.spread, state.mode, maxWidth.value, maxHeight.value)
+                val view = ReaderImageViewport(width, height, state.mode == ReadingMode.STRIP, spread)
+                val lifecycle by owner.lifecycle.currentStateFlow.collectAsState()
+                val active = sessionState.foreground && lifecycle.isAtLeast(Lifecycle.State.STARTED) && !state.loading && !leaving
+                LaunchedEffect(model, view, active, state.index, nextChapter, state.chapterBusy, options.continuous, nearbyOnly, state.storagePaused) {
+                    if (active) model.configurePreload(view, nearbyOnly, options.continuous)
+                }
+                LaunchedEffect(model, view, active, nextChapter, options.continuous, nearbyOnly, state.storagePaused) {
+                    if (active && options.continuous && !nearbyOnly && !state.storagePaused && nextChapter != null) model.warmNextChapter(nextChapter, view)
+                }
                 key(state.pages.first().chapterId, state.mode) {
                     if (state.mode == ReadingMode.STRIP) key(state.jumpRevision) {
-                        OnlineStrip(model, state, width, options, !chrome && tool == null && !chaptersOpen && !leaving, finish)
+                        OnlineStrip(model, state, width, options, nearbyOnly, !chrome && tool == null && !chaptersOpen && !leaving, finish)
                     } else OnlinePagedReader(model, state, width, options, !chrome && tool == null && !chaptersOpen && !leaving,
-                        readerSpreadEnabled(options.spread, state.mode, maxWidth.value, maxHeight.value), finish)
+                        spread, nearbyOnly, sessionState.visibilityEpoch.takeIf { active && !state.storagePaused }, finish)
                 }
             }
-            if (state.pages.isNotEmpty() && state.index >= state.pages.lastIndex - 1 && state.nextError != null) {
+            if (state.nextRequested || (state.mode != ReadingMode.STRIP && state.pages.isNotEmpty() &&
+                    state.index >= state.pages.lastIndex - 1 && (state.nextError != null || state.nextBusy))) {
                 Surface(Modifier.align(Alignment.BottomCenter).padding(16.dp).navigationBarsPadding(),
                     color = MaterialTheme.colorScheme.surface) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(state.nextError!!, color = MaterialTheme.colorScheme.error)
-                        TextButton(onClick = { model.prefetchNext(options.continuous, retry = true) }) { Text(if (options.continuous) "重试下一话" else "重试目录") }
-                    }
+                    NextChapterStatus(state.nextError, options.continuous) { model.prefetchNext(options.continuous, retry = true) }
                 }
             }
             if (chrome) Column(Modifier.align(Alignment.TopCenter).referenceToolEntrance(fromTop = true)) {
@@ -650,6 +833,7 @@ internal fun OnlineReaderPage(session: WorldSession, sourceId: String, mangaId: 
                     canPrevious = state.index > 0 || options.continuous, canNext = state.index < state.pages.lastIndex || options.continuous,
                     showPage = { tool = ReaderTool.PAGE }) {
                     state.cacheNotice?.let { RequestFeedback(it, persistent = true) }
+                    if (state.storagePaused) TextButton(onClick = model::retryStorage) { Text("重试预加载") }
                     if (!state.saved || state.saveError != null) ReaderSaveFeedback(state.saved, state.saveError, { model.flush() }, "online-reader-save", forceBack = back)
                 }
             }
@@ -672,11 +856,14 @@ internal fun OnlineReaderPage(session: WorldSession, sourceId: String, mangaId: 
 
 @Composable
 private fun OnlinePagedReader(model: OnlineReaderModel, state: OnlineReaderState, width: Int,
-    options: ReaderOptions, keysEnabled: Boolean, spread: Boolean, finished: () -> Unit) {
+    options: ReaderOptions, keysEnabled: Boolean, spread: Boolean, nearbyOnly: Boolean, preloadEpoch: Long?, finished: () -> Unit) {
     val unit = if (spread) 2 else 1
     val groups = (state.pages.size + unit - 1) / unit
     key(spread) {
         val pager = rememberPagerState(initialPage = state.index / unit) { groups + if (state.atSeriesEnd) 2 else 0 }
+        PreloadPagerNeighbors(pager, state.pages, width, spread, preloadEpoch,
+            pageKey = { it.chapterId to it.id }, allowed = if (nearbyOnly) (state.index - 2)..(state.index + 2) else null,
+            failed = model::prefetchFailed, warm = model::warmPagedPage)
         val onFinished by rememberUpdatedState(finished)
         LaunchedEffect(pager, groups, state.atSeriesEnd) {
             snapshotFlow { pager.settledPage }.distinctUntilChanged().collect { page ->
@@ -711,15 +898,28 @@ private fun OnlinePagedReader(model: OnlineReaderModel, state: OnlineReaderState
             enabled = zoomedPages.isEmpty() && !state.loading) { group ->
             if (group >= groups) ReaderSeriesEnd(Modifier.fillMaxSize())
             else Row(Modifier.fillMaxSize()) {
+                val visible = pager.isReaderPageVisible(group)
                 spreadIndices(group, state.pages.size, spread, state.mode == ReadingMode.RTL).forEach { index ->
-                    OnlineReaderImage(model, state.pages[index], width / unit,
+                    OnlineReaderImage(model, state.pages[index], pagedImageWidth(width, index, state.pages.size, spread),
                         index == state.index && group == pager.settledPage && !pager.isScrollInProgress,
                         Modifier.weight(1f).fillMaxHeight(), doubleTap = options.doubleTap,
-                        gestureActive = group == pager.settledPage && !pager.isScrollInProgress && !state.loading) {
+                        gestureActive = group == pager.settledPage && !pager.isScrollInProgress && !state.loading,
+                        requestAllowed = visible, spreadWidth = width) {
                             zoomedPages = if (it) zoomedPages + index else zoomedPages - index
                         }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NextChapterStatus(error: String?, continuous: Boolean, retry: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (error == null) Text(if (continuous) "正在准备下一话…" else "正在读取目录…")
+        else {
+            Text(error, color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = retry) { Text(if (continuous) "重试下一话" else "重试目录") }
         }
     }
 }
@@ -734,18 +934,17 @@ private fun ReaderSeriesEnd(modifier: Modifier = Modifier) {
 @Composable
 private fun OnlineReaderImage(model: OnlineReaderModel, page: SourcePageResource, width: Int, selected: Boolean,
     modifier: Modifier = Modifier, top: Int = 0, bottom: Int? = null, doubleTap: Boolean = false,
-    gestureActive: Boolean = selected, zoomChanged: (Boolean) -> Unit = {}) {
+    gestureActive: Boolean = selected, requestAllowed: Boolean = true, spreadWidth: Int? = null, zoomChanged: (Boolean) -> Unit = {}) {
     val owner = LocalLifecycleOwner.current
     val lifecycle by owner.lifecycle.currentStateFlow.collectAsState()
     val visibility by model.session.state.collectAsState()
-    val active = lifecycle.isAtLeast(Lifecycle.State.STARTED) &&
-        (!model.privateContent || (visibility.foreground && model.repository.isActive()))
-    val epoch = if (model.privateContent) visibility.visibilityEpoch else 0L
+    val active = lifecycle.isAtLeast(Lifecycle.State.STARTED) && visibility.foreground && model.repository.isActive()
+    val epoch = visibility.visibilityEpoch
     val bitmapKey = remember(page.chapterId, page.id, width, top, bottom) {
-        OnlineReaderBitmapKey(page.chapterId, page.id, width, top, bottom)
+        ReaderBitmapKey(page.chapterId, page.id, width, top, bottom)
     }
     var bitmap by remember(bitmapKey) { mutableStateOf(model.cachedBitmap(bitmapKey)) }
-    var preview by remember(bitmapKey) { mutableStateOf(model.cachedPreview(bitmapKey)) }
+    var preview by remember(bitmapKey) { mutableStateOf(if (bitmap == null) model.cachedPreview(bitmapKey, spreadWidth) else null) }
     var error by remember(bitmapKey) { mutableStateOf<String?>(null) }
     var attempt by remember(bitmapKey) { mutableIntStateOf(0) }
     var bitmapEpoch by remember(bitmapKey) { mutableLongStateOf(if (bitmap != null || preview != null) epoch else -1) }
@@ -758,46 +957,53 @@ private fun OnlineReaderImage(model: OnlineReaderModel, page: SourcePageResource
             model.unloaded(page.id, top, page.chapterId)
         }
     }
-    LaunchedEffect(bitmapKey, attempt, active, epoch) {
+    LaunchedEffect(bitmapKey, attempt, active, epoch, requestAllowed) {
         model.unloaded(page.id, top, page.chapterId)
         bitmap = if (active) model.cachedBitmap(bitmapKey) else null
-        preview = if (active) model.cachedPreview(bitmapKey) else null
+        preview = if (active && bitmap == null) model.cachedPreview(bitmapKey, spreadWidth) else null
         if (bitmap != null || preview != null) bitmapEpoch = epoch
         error = null
-        if (active) try {
-            if (bitmap == null && preview == null && bottom != null) {
-                preview = try { model.preview(bitmapKey) }
+        if (active && requestAllowed) try {
+            if (bitmap == null && preview == null) launch {
+                val cached = try { model.preview(bitmapKey) }
                     catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: IOException) { null }
-                if (preview != null) bitmapEpoch = epoch
+                    catch (_: Exception) { null }
+                if (bitmap == null && cached != null) { bitmapEpoch = epoch; preview = cached }
             }
             val result = bitmap ?: model.image(page, bitmapKey)
-            bitmapEpoch = epoch; bitmap = result
+            bitmapEpoch = epoch; bitmap = result; preview = null
         }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = if (failure is IOException) failure.message else model.failure(failure) }
+        catch (failure: Exception) {
+            model.prefetchFailed(failure)
+            error = if (failure is IOException) failure.message else model.failure(failure)
+        }
     }
     val changing by remember(model) { model.state.map { it.loading }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(initialValue = remember(model) { model.state.value.loading })
-    LaunchedEffect(bitmap, selected, gestureActive, changing, active) { if (active && !changing && bitmap != null && (selected || gestureActive || bottom != null)) model.displayed(page.id, top, page.chapterId) }
+    LaunchedEffect(bitmap, selected, gestureActive, changing, active, epoch) {
+        if (active && !changing && bitmap != null && bitmapEpoch == epoch && (selected || gestureActive)) model.displayed(page.id, top, page.chapterId)
+    }
     ReadingImageVisibility(selected && active && !changing && bitmap != null && bitmapEpoch == epoch)
     Box(modifier.clipToBounds(), contentAlignment = Alignment.Center) {
-        (bitmap ?: preview.takeIf { error == null })?.takeIf { active && bitmapEpoch == epoch }?.let { pixels ->
+        val pixels = (bitmap ?: preview)?.takeIf { active && bitmapEpoch == epoch }
+        if (pixels != null) {
             @Composable fun Pixels() {
                 Image(pixels.asImageBitmap(), "第 ${page.ordinal} 页${if (bottom != null) "，分段 ${top + 1} 至 $bottom" else ""}",
                     contentScale = if (bottom == null) ContentScale.Fit else ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
             }
             if (bottom == null) ReaderZoomBox("${page.chapterId}:${page.id}", doubleTap, Modifier.fillMaxSize(), gestureActive,
                 pixels.width, pixels.height, changed = zoomChanged) { Pixels() } else Pixels()
-        } ?: if (error == null) CircularProgressIndicator() else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            RequestFeedback(error!!, color = Color.White, persistent = true)
+        } else if (error == null) CircularProgressIndicator()
+        if (error != null) Surface(color = MaterialTheme.colorScheme.surface) { Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            RequestFeedback(error!!, persistent = true)
             ReferenceButton(onClick = { attempt++ }) { Text("重试图片") }
-        }
+        } }
     }
 }
 
 @Composable
-private fun OnlineStrip(model: OnlineReaderModel, state: OnlineReaderState, width: Int, options: ReaderOptions, keysEnabled: Boolean, finished: () -> Unit) {
+private fun OnlineStrip(model: OnlineReaderModel, state: OnlineReaderState, width: Int, options: ReaderOptions, nearbyOnly: Boolean, keysEnabled: Boolean, finished: () -> Unit) {
     val tiles = remember(state.pages) { onlineTiles(state.pages) }
     val initial = remember(width) { state.index to state.fraction }
     val list = remember(width) { LazyListState(tiles.indexOfFirst { it.index == initial.first }.coerceAtLeast(0)) }
@@ -816,31 +1022,11 @@ private fun OnlineStrip(model: OnlineReaderModel, state: OnlineReaderState, widt
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val visibility by model.session.state.collectAsState()
     val predecodeActive = lifecycle.isAtLeast(Lifecycle.State.STARTED) && visibility.foreground && !state.loading
-    LaunchedEffect(list, width, predecodeActive, visibility.visibilityEpoch) {
-        var previousFirst = list.firstVisibleItemIndex
-        if (predecodeActive) snapshotFlow {
-            val visible = list.layoutInfo.visibleItemsInfo
-            val firstKey = visible.firstOrNull()?.key
-            val first = currentTiles.indexOfFirst { it.key == firstKey }
-            val last = currentTiles.indexOfFirst { it.key == visible.lastOrNull()?.key }
-            val chapter = currentTiles.firstOrNull { it.key == firstKey }?.page?.chapterId
-            val before = if (first < 0) emptyList() else currentTiles.subList((first - 2).coerceAtLeast(0), first).asReversed()
-            val after = if (last < 0) emptyList() else currentTiles.drop(last + 1).take(2)
-            Triple(first, before.filter { it.bottom != null && it.page.chapterId == chapter },
-                after.filter { it.bottom != null && it.page.chapterId == chapter })
-        }.distinctUntilChanged().collectLatest { (first, before, after) ->
-            val upcoming = if (first < previousFirst) before + after else after + before
-            previousFirst = first
-            // Warm both directions; reversing a scroll should not expose recycled lazy-cell loaders.
-            for (tile in upcoming) {
-                try {
-                    withContext(ContentPriorityContext(ContentPriority.NEIGHBOR)) {
-                        model.image(tile.page, OnlineReaderBitmapKey(tile.page.chapterId, tile.page.id, width, tile.top, tile.bottom))
-                    }
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { /* The visible tile retains its own error/retry UI. */ }
-            }
-        }
+    val pageRange = if (nearbyOnly) (state.index - 2)..(state.index + 2) else null
+    PreloadStripWindow(list, tiles, width, predecodeActive && !state.storagePaused, pageRange,
+        keyOf = { it.key }, pageIndex = { it.index }, heightOf = { it.displayHeight(width) },
+        buffered = { model.stripBuffered(it.page.chapterId) }, failed = model::prefetchFailed) { tile, previewOnly ->
+        withContext(ContentPriorityContext(ContentPriority.NEIGHBOR)) { model.warmTile(tile, width, previewOnly) }
     }
     LaunchedEffect(list, restored) {
         if (restored) snapshotFlow {
@@ -905,29 +1091,39 @@ private fun OnlineStrip(model: OnlineReaderModel, state: OnlineReaderState, widt
     LazyColumn(state = list, userScrollEnabled = !zoomed && !state.loading,
         modifier = Modifier.fillMaxSize().nestedScroll(connection).testTag("online-strip")) {
         items(tiles, key = { it.key }) { tile ->
-            if (tile.bottom == null) OnlineDimensions(model, tile.page)
-            else OnlineReaderImage(model, tile.page, width, list.layoutInfo.visibleItemsInfo.any { it.key == tile.key },
-                Modifier.fillMaxWidth().aspectRatio(tile.page.width!!.toFloat() / (tile.bottom - tile.top)), tile.top, tile.bottom)
+            val visible = list.layoutInfo.visibleItemsInfo.any { it.key == tile.key }
+            val requestAllowed = !nearbyOnly || visible
+            if (tile.bottom == null) OnlineDimensions(model, tile.page, requestAllowed)
+            else OnlineReaderImage(model, tile.page, width, visible,
+                Modifier.fillMaxWidth().aspectRatio(tile.page.width!!.toFloat() / (tile.bottom - tile.top)), tile.top, tile.bottom,
+                requestAllowed = requestAllowed)
         }
         if (state.atSeriesEnd) item("series-end") { ReaderSeriesEnd() }
+        else if (!state.nextRequested && (state.nextBusy || state.nextError != null)) item("next-status") {
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                NextChapterStatus(state.nextError, options.continuous) { model.prefetchNext(options.continuous, retry = true) }
+            }
+        }
     }
     }
 }
 
 @Composable
-private fun OnlineDimensions(model: OnlineReaderModel, page: SourcePageResource) {
+private fun OnlineDimensions(model: OnlineReaderModel, page: SourcePageResource, requestAllowed: Boolean) {
     var error by remember(page.id) { mutableStateOf<String?>(null) }
     var attempt by remember(page.id) { mutableIntStateOf(0) }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val visibility by model.session.state.collectAsState()
-    val active = lifecycle.isAtLeast(Lifecycle.State.STARTED) &&
-        (!model.privateContent || (visibility.foreground && model.repository.isActive()))
-    val epoch = if (model.privateContent) visibility.visibilityEpoch else 0L
-    LaunchedEffect(page, attempt, active, epoch) {
+    val active = lifecycle.isAtLeast(Lifecycle.State.STARTED) && visibility.foreground && model.repository.isActive()
+    val epoch = visibility.visibilityEpoch
+    LaunchedEffect(page, attempt, active, epoch, requestAllowed) {
         error = null
-        if (active) try { model.dimensions(page, model.repository.dimensions(page)) }
+        if (active && requestAllowed) try { model.preparePage(page) }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = if (failure is IOException) failure.message else model.failure(failure) }
+        catch (failure: Exception) {
+            model.prefetchFailed(failure)
+            error = if (failure is IOException) failure.message else model.failure(failure)
+        }
     }
     Column(Modifier.fillMaxWidth().heightIn(min = 240.dp).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (error == null) { CircularProgressIndicator(); Text("正在读取第 ${page.ordinal} 页尺寸", color = Color.White) }

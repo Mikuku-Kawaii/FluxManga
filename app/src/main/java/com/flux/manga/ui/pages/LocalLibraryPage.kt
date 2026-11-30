@@ -48,7 +48,7 @@ import java.io.IOException
 
 data class LocalLibraryState(val loading: Boolean = true, val importing: Boolean = false,
     val cards: List<MangaCard> = emptyList(), val detail: MangaDetail? = null,
-    val cover: Bitmap? = null, val message: String? = null, val savingFavorite: Boolean = false,
+    val message: String? = null, val savingFavorite: Boolean = false,
     val query: String = "", val favoritesOnly: Boolean = false, val removing: Boolean = false,
     val revision: Int = 0, val batch: List<CbzBatchItem> = emptyList(), val cancellingImport: Boolean = false,
     val importPreview: CbzImportPreview? = null, val searchField: LocalSearchField = LocalSearchField.ALL, val readError: String? = null) {
@@ -94,23 +94,18 @@ class LocalLibraryViewModel(context: Context, private val session: WorldSession,
         if (!session.accepts(identity)) return
         mutableState.value = mutableState.value.copy(loading = true, message = message, readError = null)
         try {
-            val cards = library.cards(identity.world)
+            val cards = if (key == null) library.cards(identity.world) else emptyList()
             val detail = key?.let { library.detail(it) }
-            var coverError: String? = null
-            val cover = try { detail?.takeIf { it.card.available }?.let { library.cover(it) } }
-            catch (c: CancellationException) { throw c }
-            catch (_: IOException) { coverError = "封面加载失败，可刷新重试或在书目管理中恢复默认封面"; null }
             currentCoroutineContext().ensureActive()
             if (session.accepts(identity)) mutableState.value = mutableState.value.copy(cards = cards, detail = detail,
-                loading = false, importing = false, savingFavorite = false, cover = cover,
+                loading = false, importing = false, savingFavorite = false,
                 removing = false, revision = mutableState.value.revision + 1,
-                message = message ?: coverError ?: when {
+                message = message ?: when {
                     key != null && detail == null -> "未找到本地书目"
                     state.value.batch.isNotEmpty() -> cbzBatchSummary(state.value.batch)
                     savedState.get<Boolean>("cbz-batch-running") == true -> "请核对上次导入结果，重新选择未完成文件。重复导入会保留进度。"
                     else -> null
                 })
-            else cover?.recycle()
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: IOException) {
             val reason = failure.message ?: "本地书库暂不可用，请重试"
@@ -302,7 +297,7 @@ fun LocalLibraryPage(session: WorldSession, mangaId: String? = null, back: () ->
     val contentScroll = rememberLazyListState()
     val loadingScroll = rememberLazyListState()
     ReferenceRefreshColumn(refreshing = state.loading, refresh = { model.refresh() }, refreshEnabled = !busy,
-        modifier = Modifier.fillMaxSize().testTag("local-list"), state = if (state.loading && state.cards.isEmpty()) loadingScroll else contentScroll,
+        modifier = Modifier.fillMaxSize().testTag("local-list"), state = if (state.loading && state.cards.isEmpty() && state.detail == null) loadingScroll else contentScroll,
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (mangaId != null) DetailHeading(back, backModifier = Modifier.testTag("local-back"), sourceName = "本地 CBZ",
@@ -410,14 +405,7 @@ fun LocalLibraryPage(session: WorldSession, mangaId: String? = null, back: () ->
         } else state.detail?.let { detail ->
             item {
                 DetailHero(detail.card.title, cover = {
-                    Surface(Modifier.fillMaxWidth().aspectRatio(.7f).readingCardShadow(ReadingSurfaceStyle.coverShape), shape = ReadingSurfaceStyle.coverShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, ReadingSurfaceStyle.coverOutline)) {
-                        Box(contentAlignment = Alignment.Center) {
-                            state.cover?.let { Image(it.asImageBitmap(), "《${detail.card.title}》封面", contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize().testTag("local-cover")) } ?: Text(if (detail.card.available) "封面暂不可用" else "副本缺失")
-                        }
-                    }
+                    LocalCover(detail.card, model, state.revision, coverRatio = .7f, imageTag = "local-cover")
                 }, titleTag = "local-book-title") {
                     DetailInfoText("本地 CBZ · ${detail.card.pageCount} 页", modifier = Modifier.testTag("local-book-summary"))
                     detail.metadata.author?.takeIf { it.isNotBlank() }?.let { DetailAuthors(listOf(it to it), searchAuthor) }
@@ -545,7 +533,8 @@ private fun LocalPagePreview(page: PageResource, model: LocalLibraryViewModel, d
 
 /** Cells borrow shared thumbnails; leaving composition releases only the visible reference. */
 @Composable
-internal fun LocalCover(card: MangaCard, model: LocalLibraryViewModel, revision: Int) {
+internal fun LocalCover(card: MangaCard, model: LocalLibraryViewModel, revision: Int,
+    coverRatio: Float = ReadingSurfaceStyle.bookCoverRatio, imageTag: String = "cover-${card.key.mangaId}") {
     val cacheRevision by model.coverCache.revision.collectAsState()
     val cached = remember(model, card.key, revision, cacheRevision) { model.cachedCover(card) }
     var retry by remember(card.key, revision) { mutableIntStateOf(0) }
@@ -562,8 +551,10 @@ internal fun LocalCover(card: MangaCard, model: LocalLibraryViewModel, revision:
     }
     CoverArtwork(bitmap, loading, when {
         !card.available -> "副本缺失"; failed -> "封面加载失败"; loading -> "正在加载封面"; else -> "暂无封面"
-    }, Modifier.fillMaxWidth().aspectRatio(ReadingSurfaceStyle.bookCoverRatio), retry = if (failed) ({ retry++ }) else null,
-        description = "《${card.title}》封面", imageModifier = Modifier.testTag("cover-${card.key.mangaId}"),
+    }, Modifier.fillMaxWidth().aspectRatio(coverRatio), retry = if (failed) ({
+        model.coverCache.retry(card.key.sourceId, card.key.mangaId); retry++
+    }) else null,
+        description = "《${card.title}》封面", imageModifier = Modifier.testTag(imageTag),
         retryModifier = Modifier.testTag("cover-retry-${card.key.mangaId}"))
 }
 

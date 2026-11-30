@@ -11,7 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-private const val FEED_FRESHNESS_MS = 5L * 60 * 1000
+internal const val FEED_FRESHNESS_MS = 5L * 60 * 1000
 
 internal data class DiscoveryFeedState(
     val cards: List<MangaCard> = emptyList(),

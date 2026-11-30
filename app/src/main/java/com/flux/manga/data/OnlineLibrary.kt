@@ -77,41 +77,40 @@ internal class OnlineLibrary(context: Context, private val session: WorldSession
     fun cachedCover(sourceId: String, mangaId: String): Bitmap? =
         if (session.accepts(identity)) coverCache.peek(sourceId, mangaId) else null
 
-    suspend fun cover(sourceId: String, mangaId: String, useSavedCover: Boolean = true): Bitmap {
+    suspend fun warmCover(card: MangaCard) {
+        require(card.key.world == identity.world)
+        if ((isEhSource(card.key.sourceId) || isExSource(card.key.sourceId)) && card.coverUrl == null) return
+        cover(card.key.sourceId, card.key.mangaId, coverUrl = card.coverUrl)
+    }
+    suspend fun cover(sourceId: String, mangaId: String, useSavedCover: Boolean = true, awaitStored: Boolean = false,
+        coverUrl: String? = null): Bitmap {
         if (!session.accepts(identity)) throw CancellationException()
         // Explicit metadata refresh bypasses both caches. Normal page/warmup reads share disk
         // decoding as well as network work, so navigation doesn't download the same cover again.
         if (!useSavedCover) return remoteCover(sourceId, mangaId)
         return coverCache.get(sourceId, mangaId,
-            readCached = { OnlineBookInformationStore(data, session).cover(sourceId, mangaId) }) {
-            val bitmap = remoteCover(sourceId, mangaId)
-            try {
-                val bytes = withContext(Dispatchers.Default) {
-                    java.io.ByteArrayOutputStream().use { output ->
-                        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("封面保存失败")
-                        output.toByteArray()
-                    }
-                }
-                try { data.putResource(informationCover(identity.world, sourceId, mangaId), bytes) {
-                    session.accepts(identity) && session.state.value.foreground
-                } } finally { bytes.fill(0) }
-                bitmap
-            } catch (failure: IOException) {
-                if (!failure.isDisplayCacheFailure()) { bitmap.recycle(); throw failure }
-                try {
-                    currentCoroutineContext().ensureActive()
-                    if (!session.accepts(identity) || !session.state.value.foreground) throw CancellationException()
-                } catch (cancelled: CancellationException) { bitmap.recycle(); throw cancelled }
-                android.util.Log.w("FluxCache", "Library cover cache write failed; displaying fetched image")
-                bitmap
-            } catch (failure: Exception) { bitmap.recycle(); throw failure }
-        }
+            readCached = { OnlineBookInformationStore(data, session).cover(sourceId, mangaId) },
+            // Private transports already store the source image in the encrypted cover-v1 slot.
+            persist = if (privateWorld) null else { bitmap -> saveCover(sourceId, mangaId, bitmap) },
+            awaitStored = awaitStored) { remoteCover(sourceId, mangaId, coverUrl) }
     }
-    private suspend fun remoteCover(sourceId: String, mangaId: String): Bitmap {
+
+    private suspend fun saveCover(sourceId: String, mangaId: String, bitmap: Bitmap) {
+        val bytes = withContext(Dispatchers.Default) {
+            java.io.ByteArrayOutputStream().use { output ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("封面保存失败")
+                output.toByteArray()
+            }
+        }
+        try { data.putResource(informationCover(identity.world, sourceId, mangaId), bytes) {
+            session.accepts(identity) && session.state.value.foreground
+        } } finally { bytes.fill(0) }
+    }
+    private suspend fun remoteCover(sourceId: String, mangaId: String, coverUrl: String? = null): Bitmap {
         if (identity.world == PrototypeWorld.NSFW) {
             if (!session.accepts(identity)) throw CancellationException()
             require(isPrivateComicSource(sourceId))
-            return PrivateCatalog(app, session).cover(sourceId, mangaId)
+            return PrivateCatalog(app, session).cover(sourceId, mangaId, coverUrl)
         }
         active()
         if (isPublicBookSource(sourceId)) return OnlineSourceCovers(app as android.app.Application, session, sourceId = sourceId).loadRemote(mangaId)

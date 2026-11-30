@@ -80,7 +80,7 @@ internal class CopyMangaModel(private val app: Application, private val session:
     private var revision = 0L
     fun start() {
         if (mangaId == null) { if (!manualSearch || searchRequested) feed.start() }
-        else if (!detail.value.attempted) refreshDetail()
+        else if (!detail.value.attempted) refreshDetail(useRecent = true)
         else {
             chapters.start()
             if (!detail.value.busy && !detail.value.saving) work = viewModelScope.launch {
@@ -109,20 +109,28 @@ internal class CopyMangaModel(private val app: Application, private val session:
                 notice = "收藏状态未确认，请刷新核对后重试") }
         }
     }
-    fun refreshDetail() {
+    fun refreshDetail() = refreshDetail(useRecent = false)
+    private fun refreshDetail(useRecent: Boolean) {
         if (mangaId == null || detail.value.busy || detail.value.saving || !active()) return
         val ticket = ++revision
         mutableDetail.value = detail.value.copy(busy = true, attempted = true, error = null, notice = null, localReady = false)
         work = viewModelScope.launch {
             try {
-                if (detail.value.detail == null) detailCache?.decode { copyDetail(it, identity.sourceContext(sourceId)) }?.let { cached ->
+                if (detail.value.detail == null) detailCache?.decode { copyDetail(it, identity.sourceContext(sourceId)) }?.let { snapshot ->
+                    val cached = snapshot.value
                     ensureActive(); if (!active() || ticket != revision) return@launch
                     mutableDetail.value = detail.value.copy(detail = cached.detail, themes = cached.themes, groups = cached.groups)
                     val group = cached.groups?.firstOrNull { it.id == saved.get<String>("copy-group") } ?: cached.groups?.firstOrNull()
                     chapters.select(group?.id)
+                    if (useRecent && snapshot.recent && !cached.groups.isNullOrEmpty()) {
+                        library.remember(cached.detail.manga)
+                        updateProgress()
+                        mutableDetail.value = detail.value.copy(busy = false)
+                        return@launch
+                    }
                     updateProgress()
                 }
-                val result = client().book(mangaId)
+                val result = ContentRequests.run(sourceId, ContentPriority.DETAIL) { client().book(mangaId) }
                 ensureActive(); if (!active() || ticket != revision) return@launch
                 mutableDetail.value = detail.value.copy(detail = result.detail, themes = result.themes, groups = result.groups, attempted = true, busy = false)
                 val chosen = result.groups?.firstOrNull { it.id == saved.get<String>("copy-group") } ?: result.groups?.firstOrNull()

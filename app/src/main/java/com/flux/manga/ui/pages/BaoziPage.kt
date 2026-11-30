@@ -72,7 +72,7 @@ internal fun BaoziPage(session: WorldSession, back: () -> Unit, open: (String, S
                     if (model.submitted != null) BaoziRequestStatus(feed.busy, feed.error, feed.notice, model.feed::refresh, model.feed::cancel, discoverySourceName(sourceId))
                     if (feed.loaded && !feed.busy && feed.error == null && feed.cards.isEmpty()) Text("暂无匹配作品")
                 }
-                bookGridItems(feed.cards, columns, { "${it.key.sourceId}:${it.key.mangaId}" }) { card -> DiscoveryGridBook(model.library, card, open) }
+                bookGridItems(feed.cards, columns, { "${it.key.sourceId}:${it.key.mangaId}" }, warm = model.library::warmCover) { card -> DiscoveryGridBook(model.library, card, open) }
                 item("more") {
                     key(model, model.submitted) {
                         SourceBrowsePagination(feed, model.feed::more, "baozi-more", scroll, "more")

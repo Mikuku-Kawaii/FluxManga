@@ -18,7 +18,7 @@ import com.flux.manga.core.SourceContinuation
 
 @Composable
 internal fun CompactFeedFeedback(controller: AggregateSearchController, state: AggregateSearchState, feeds: List<ResultFeed>, sources: () -> Unit,
-    showAction: Boolean = true, loadingLabel: String = "正在加载…", retainedLabel: String? = null) {
+    showAction: Boolean = true, loadingLabel: String = "正在加载…", retainedLabel: String? = null, cancelSource: String? = null) {
     val issues = feeds.filter { state.results[it.id]?.let { r -> r.error != null || r.appendError != null || r.notice != null || r.unsupported } == true }
     if (issues.isNotEmpty()) {
         val failed = issues.filter { state.results[it.id]?.let { r -> r.error != null || r.appendError != null } == true }.distinctBy { it.sourceId }.size
@@ -47,7 +47,7 @@ internal fun CompactFeedFeedback(controller: AggregateSearchController, state: A
     if (state.busy) {
         ReferenceActionRow(text = { modifier ->
             Text(loadingLabel, modifier, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }, actions = { TextButton({ controller.cancel() }) { Text("停止加载") } })
+        }, actions = { TextButton({ controller.cancel(cancelSource) }) { Text("停止加载") } })
     }
 }
 
@@ -98,35 +98,42 @@ internal fun hasMixedFeedback(state: AggregateSearchState) = state.busy || state
 private fun resumeNextPage(result: DiscoveryFeedState) = result.appendError != null ||
     (result.notice != null && result.loaded && result.error == null && result.next is SourceContinuation.Next)
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ResultSourceFilter(feeds: List<ResultFeed>, selected: String?, count: Int, select: (String?) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
     val choices = feeds.distinctBy { it.sourceId }
-    val current = choices.firstOrNull { it.sourceId == selected }
     ReferenceActionRow(text = { modifier ->
         Text("已显示 $count 部", modifier.padding(vertical = 8.dp),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }, actions = {
-        if (choices.size > 1) Box {
-            TextButton(onClick = { expanded = true }, shape = MaterialTheme.shapes.small, modifier = Modifier.heightIn(min = 48.dp)
-                .testTag("result-source-filter").semantics { stateDescription = current?.title ?: "全部来源" }) {
-                Text(current?.title ?: "全部来源")
-                LucideIcon(R.drawable.lucide_chevron_down, Modifier.size(16.dp))
-            }
-            DropdownMenu(expanded, { expanded = false }) {
-                DropdownMenuItem(text = { Text("全部来源") }, onClick = { expanded = false; select(null) },
-                    modifier = Modifier.semantics { this.selected = current == null })
-                choices.forEach { choice ->
-                    DropdownMenuItem(text = { Text(choice.title) }, onClick = { expanded = false; select(choice.sourceId) },
-                        modifier = Modifier.semantics { this.selected = current?.sourceId == choice.sourceId })
-                }
-            }
-        } else choices.firstOrNull()?.let {
+        if (choices.size > 1) ResultSourceMenu(choices, selected, select)
+        else choices.firstOrNull()?.let {
             Text(it.title, Modifier.padding(vertical = 14.dp), style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     })
+}
+
+@Composable
+internal fun ResultSourceMenu(choices: List<ResultFeed>, selected: String?, select: (String?) -> Unit) {
+    if (choices.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+    val current = choices.firstOrNull { it.sourceId == selected }
+    val label = current?.title ?: "全部来源"
+    Box {
+        TextButton(onClick = { expanded = true }, shape = MaterialTheme.shapes.small, modifier = Modifier.heightIn(min = 48.dp)
+            .testTag("result-source-filter").semantics { stateDescription = label }) {
+            Text(label)
+            LucideIcon(R.drawable.lucide_chevron_down, Modifier.size(16.dp))
+        }
+        DropdownMenu(expanded, { expanded = false }) {
+            DropdownMenuItem(text = { Text("全部来源") }, onClick = { expanded = false; select(null) },
+                modifier = Modifier.semantics { this.selected = current == null })
+            choices.forEach { choice ->
+                DropdownMenuItem(text = { Text(choice.title) }, onClick = { expanded = false; select(choice.sourceId) },
+                    modifier = Modifier.semantics { this.selected = current?.sourceId == choice.sourceId })
+            }
+        }
+    }
 }
 
 @Composable
@@ -155,10 +162,10 @@ internal fun ResultActionsMenu(sources: () -> Unit, help: String, sourceStatus: 
 
 @Composable
 internal fun MixedRequestControls(controller: AggregateSearchController, state: AggregateSearchState,
-    feeds: List<ResultFeed> = controller.sources.map { ResultFeed(it, it) }) {
+    feeds: List<ResultFeed> = controller.sources.map { ResultFeed(it, it) }, cancelSource: String? = null) {
     if (state.busy) {
         RequestLoading()
-        TextButton(onClick = { controller.cancel() }) { Text("取消全部请求") }
+        TextButton(onClick = { controller.cancel(cancelSource) }) { Text(if (cancelSource == null) "取消全部请求" else "取消加载") }
     }
     feeds.forEach { feed ->
         val result = state.results[feed.id] ?: return@forEach

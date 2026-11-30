@@ -72,7 +72,7 @@ internal class BaoziModel(private val app: Application, private val session: Wor
         visible = true
         if (isBaoziSource(sourceId)) session.baoziAccount(app).retryRecovery()
         if (mangaId == null && isPublicWebSource(sourceId) && submitted != null) feed.resume()
-        if (mangaId != null && !detail.value.attempted) refreshDetail()
+        if (mangaId != null && !detail.value.attempted) refreshDetail(useRecent = true)
         else if (mangaId != null && !detail.value.busy) work = viewModelScope.launch {
             try { updateLocal() } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { if (active()) mutable.value = detail.value.copy(notice = "本机状态读取失败，可刷新重试") }
@@ -100,15 +100,23 @@ internal class BaoziModel(private val app: Application, private val session: Wor
             catch (_: Exception) { if (active()) mutable.value = detail.value.copy(saving = false, notice = "收藏状态未确认，请刷新核对后重试") }
         }
     }
-    fun refreshDetail() {
+    fun refreshDetail() = refreshDetail(useRecent = false)
+    private fun refreshDetail(useRecent: Boolean) {
         if (mangaId == null || !active() || detail.value.busy) return
         val ticket = ++revision
         mutable.value = detail.value.copy(attempted = true, busy = true, error = null, notice = null)
         work = viewModelScope.launch {
             try {
-                if (detail.value.book == null) detailCache?.decode { baoziDetail(it, MangaKey(identity.world, sourceId, mangaId)) }?.let { cached ->
+                if (detail.value.book == null) detailCache?.decode { baoziDetail(it, MangaKey(identity.world, sourceId, mangaId)) }?.let { snapshot ->
+                    val cached = snapshot.value
                     ensureActive(); if (!active() || ticket != revision) return@launch
                     mutable.value = detail.value.copy(book = cached)
+                    if (useRecent && snapshot.recent && cached.chapterError == null && cached.chapters != null) {
+                        library.remember(SourceManga(SourceMangaKey(SourceWorld.SFW, sourceId, mangaId), cached.card.title, null, null, null, null))
+                        updateLocal()
+                        mutable.value = detail.value.copy(busy = false)
+                        return@launch
+                    }
                     updateLocal()
                 }
                 val fetched = ContentRequests.run(sourceId, ContentPriority.DETAIL) { source().detail(mangaId) }

@@ -14,6 +14,17 @@ data class BrowseVisit(val kind: String, val sourceId: String, val mangaId: Stri
     @get:Ignore val stableKey get() = listOf(kind, sourceId, mangaId).joinToString("") { "${it.length}:$it" }
 }
 
+/** Read current user state and, on an actual visit, update the title and history in the same transaction. */
+internal fun WorldDao.detailReading(source: String, id: String, visitedTitle: String? = null): Pair<Boolean, OnlineReadingProgress?> {
+    val favorite = onlineBook(source, id)?.favorite == true
+    if (visitedTitle != null) {
+        val now = System.currentTimeMillis()
+        putOnlineBook(OnlineBook(source, id, visitedTitle, favorite, now))
+        putVisit(BrowseVisit("online", source, id, visitedTitle, now))
+    }
+    return favorite to onlineProgress(source, id)
+}
+
 internal enum class VisitAvailability(val message: String) {
     AVAILABLE(""), MISSING("本地书目或应用副本已不可用"), SOURCE_CHANGED("原图源已失效，请在设置中检查"),
     SOURCE_UNKNOWN("图源状态读取失败，可重试"), PRIVATE("当前空间真实内容尚未开放")

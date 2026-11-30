@@ -11,14 +11,22 @@ import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
-internal suspend fun ehCover(data: WorldDataStore, session: WorldSession, client: EhClient, id: String, book: EhBook? = null): Bitmap {
+internal suspend fun ehCover(data: WorldDataStore, session: WorldSession, client: EhClient, id: String, book: EhBook? = null,
+    coverUrl: String? = null): Bitmap {
     val identity = session.identity.value
     require(ehId(id) && (book == null || book.id == id))
     val key = ResourceKey(SampleKey(identity.world, client.source, id), "cover-v1")
     return PrivateImagePipeline(key.manga, privateCache(data), PrivateImageTransport {
-        val url = (book ?: client.detail(id)).cover
-        if (url.isBlank()) throw IOException("画廊未提供封面")
-        privateImageInput(client.image(url))
+        val listed = book?.cover?.takeIf(String::isNotBlank) ?: coverUrl
+        suspend fun detailCover() = client.detail(id).cover.takeIf(String::isNotBlank) ?: throw IOException("画廊未提供封面")
+        val url = listed ?: detailCover()
+        val bytes = try { client.image(url) } catch (failure: Exception) {
+            if (listed == null || !failure.isExpiredImageAddress()) throw failure
+            val fresh = detailCover()
+            if (fresh == url) throw failure
+            client.image(fresh)
+        }
+        privateImageInput(bytes)
     }, { session.state.value.visibilityEpoch }, { epoch -> session.accepts(identity) && session.state.value.foreground && epoch == session.state.value.visibilityEpoch })
         .decode(key, { bytes ->
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }

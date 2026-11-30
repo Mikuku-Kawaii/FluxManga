@@ -184,7 +184,7 @@ internal class KomgaContentModel(app: Application, private val session: WorldSes
     }
     fun start() {
         if (manualSearch && mangaId == null) return // Restored text is not a fresh search submission.
-        if (!state.value.loaded && !state.value.busy) fetch(false)
+        if (!state.value.loaded && !state.value.busy) fetch(false, useRecent = true)
         else if (mangaId != null) work = viewModelScope.launch {
             try { updateProgress() }
             catch (cancelled: CancellationException) { throw cancelled }
@@ -193,10 +193,12 @@ internal class KomgaContentModel(app: Application, private val session: WorldSes
     }
     private suspend fun updateProgress() {
         val id = mangaId ?: return
-        val progress = WorldDataStore(getApplication<Application>()).localData { it.onlineProgress(sourceId, id) }
+        val (progress, favorite) = WorldDataStore(getApplication<Application>()).localData {
+            active()
+            it.onlineProgress(sourceId, id) to (it.onlineBook(sourceId, id)?.favorite == true)
+        }
         currentCoroutineContext().ensureActive(); active()
-        val book = library.book(sourceId, id)
-        mutableState.value = state.value.copy(hasProgress = progress != null, progress = progress, favorite = book?.favorite == true)
+        mutableState.value = state.value.copy(hasProgress = progress != null, progress = progress, favorite = favorite)
     }
     fun favorite() {
         val manga = state.value.detail?.manga ?: return
@@ -223,14 +225,13 @@ internal class KomgaContentModel(app: Application, private val session: WorldSes
     }
     fun refresh() { if (!state.value.busy) fetch(false) }
     fun more() { if (!state.value.busy && state.value.next is SourceContinuation.Next) fetch(true) }
-    private fun fetch(append: Boolean) {
+    private fun fetch(append: Boolean, useRecent: Boolean = false) {
         val request = if (append) (state.value.next as? SourceContinuation.Next)?.request ?: return else SourcePageRequest.Start
         mutableState.value = state.value.copy(busy = true, error = null, appendError = null, notice = null)
         work = viewModelScope.launch {
             try {
-                val client = client()
                 if (mangaId == null) {
-                    val result = blacklist.apply(client.search(submitted, request))
+                    val result = blacklist.apply(client().search(submitted, request))
                     ensureActive(); active()
                     mutableState.value = state.value.copy(cards = (if (append) state.value.cards + result.cards else result.cards)
                         .distinctBy { it.key }, next = if (result.filterIncomplete) SourceContinuation.Next(request) else result.continuation,
@@ -238,23 +239,35 @@ internal class KomgaContentModel(app: Application, private val session: WorldSes
                         notice = result.notice.takeUnless { result.filterIncomplete }, busy = false, loaded = true)
                 } else {
                     val key = SourceMangaKey(SourceWorld.SFW, sourceId, mangaId)
-                    if (!append) {
-                        if (state.value.detail == null) detailCache?.decode { json ->
+                    if (!append && state.value.detail == null) {
+                        detailCache?.decode { json ->
                             state.value.copy(detail = sourceDetail(json.getJSONObject("detail"), identity.sourceContext(sourceId)),
                                 chapters = sourceChapters(json, key), next = continuation(json), chapterTotal = chapterTotal(json), loaded = true)
-                        }?.let { cached ->
+                        }?.let { snapshot ->
                             ensureActive(); active()
-                            mutableState.value = cached
+                            mutableState.value = snapshot.value
+                            if (useRecent && snapshot.recent) {
+                                library.remember(requireNotNull(snapshot.value.detail).manga)
+                                updateProgress()
+                                mutableState.value = state.value.copy(busy = false)
+                                return@launch
+                            }
                             updateProgress()
                         }
-                        val detail = client.detail(key)
-                        ensureActive(); active()
-                        mutableState.value = state.value.copy(detail = detail)
-                        library.remember(detail.manga)
-                        updateProgress()
-                        detailCache?.information(detailInformation(detail))
                     }
-                    val result = client.chapters(key, request)
+                    val client = client()
+                    val result = supervisorScope {
+                        val directory = async { ContentRequests.run(sourceId, ContentPriority.DETAIL) { client.chapters(key, request) } }
+                        if (!append) {
+                            val detail = ContentRequests.run(sourceId, ContentPriority.DETAIL) { client.detail(key) }
+                            ensureActive(); active()
+                            mutableState.value = state.value.copy(detail = detail)
+                            library.remember(detail.manga)
+                            updateProgress()
+                            detailCache?.information(detailInformation(detail))
+                        }
+                        directory.await()
+                    }
                     ensureActive(); active()
                     mutableState.value = state.value.copy(chapters = (result.items + state.value.chapters)
                         .distinctBy { it.id }.sortedBy { it.ordinal }, next = result.continuation, busy = false, loaded = true, chapterTotal = result.total?.toLong() ?: state.value.chapterTotal)

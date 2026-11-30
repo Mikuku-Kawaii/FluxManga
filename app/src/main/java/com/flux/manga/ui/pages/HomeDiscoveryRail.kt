@@ -75,7 +75,7 @@ internal fun HomeDiscoveryRail(model: MixedDiscoveryModel, cards: List<MangaCard
                             onClickLabel = "查看《${card.title}》详情", onClick = { open(card.key.sourceId, card.key.mangaId) }),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ReadingSurfaceStyle.sideBookTitleGap)) {
                             Box(Modifier.width(coverWidth)) {
-                                OnlineCover(model.library, card.key.sourceId, card.key.mangaId, fillWidth = true)
+                                OnlineCover(model.library, card.key.sourceId, card.key.mangaId, fillWidth = true, coverUrl = card.coverUrl)
                             }
                             Column(Modifier.weight(1f).padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(card.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,

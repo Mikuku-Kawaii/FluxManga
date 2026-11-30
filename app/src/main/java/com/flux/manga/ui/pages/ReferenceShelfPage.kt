@@ -100,6 +100,10 @@ internal fun ReferenceShelfPage(
     }
     val recent = remember(state.books) { recentReadable(state.books) }
     val scroll = rememberLazyGridState()
+    val bookIndices = remember(books) { books.mapIndexed { index, book -> book.stableKey to index }.toMap() }
+    val lastVisibleBook by remember(scroll, bookIndices) { derivedStateOf {
+        scroll.layoutInfo.visibleItemsInfo.maxOfOrNull { item -> (item.key as? String)?.let(bookIndices::get) ?: -1 } ?: -1
+    } }
     LaunchedEffect(model, scroll) {
         snapshotFlow { scroll.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet() }
             .collect { model.visibleBooks(it) }
@@ -176,6 +180,7 @@ internal fun ReferenceShelfPage(
     ReferenceRefreshBox((state.loading && state.showLoading) || state.informationBusy, feedbackAttempt { model.refresh() }, Modifier.fillMaxSize(),
         enabled = canEdit && !selecting) { BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = shelfColumns(maxWidth.value, fontScale, state.layout)
+        PreloadBookCovers(books, lastVisibleBook + 1, columns, { it.stableKey }, model::warmCover)
         Column(Modifier.fillMaxSize()) {
         LazyVerticalGrid(GridCells.Fixed(columns), state = shownScroll,
             modifier = Modifier.weight(1f).fillMaxWidth().testTag("reference-shelf"),

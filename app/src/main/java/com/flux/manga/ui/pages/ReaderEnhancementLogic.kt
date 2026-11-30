@@ -27,6 +27,10 @@ internal class ReaderVolumeDispatcher {
 }
 internal fun readerSpreadEnabled(option: Boolean, mode: ReadingMode, width: Float, height: Float) =
     option && mode in setOf(ReadingMode.LTR, ReadingMode.RTL) && width >= 600f && width > height
+internal fun pagedImageWidth(width: Int, index: Int, count: Int, spread: Boolean): Int {
+    val unpairedLast = count % 2 == 1 && index == count - 1
+    return if (spread && !unpairedLast) (width / 2).coerceAtLeast(1) else width
+}
 internal fun spreadIndices(group: Int, count: Int, spread: Boolean, rtl: Boolean): List<Int> {
     val size = if (spread) 2 else 1
     val indices = (group * size until min(count, group * size + size)).toList()

@@ -116,22 +116,20 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
         data.clearHistory(identity.world, "online:${state.value.source}", ::active)
         state.update { it.copy(history = emptyList()) }
     }
-    fun detail(id: String): Unit = work({ detail(id) }, readingDetail = true) {
+    fun detail(id: String, useRecent: Boolean = false): Unit = work({ detail(id) }, readingDetail = true) {
         val current = client()
         val cache = DetailPageCache(getApplication<Application>(), session, current.source, id)
-        cache.decode(parse = ::jmDetail)?.let { cached ->
-            val reading = data.worldData(identity.world, ::active) { dao -> (dao.onlineBook(current.source, id)?.favorite == true) to dao.onlineProgress(current.source, id) }
+        cache.decode(parse = ::jmDetail)?.takeIf { it.value.id == id }?.let { snapshot ->
+            val cached = snapshot.value
+            val reuse = useRecent && snapshot.recent && cached.chapters.isNotEmpty()
+            val reading = data.worldData(identity.world, ::foreground) { it.detailReading(current.source, id, cached.title.takeIf { reuse }) }
             if (active()) state.update { it.copy(detail = cached, favorite = reading.first, progress = reading.second) }
+            if (reuse) return@work
         }
         val fetched = ContentRequests.run(current.source, ContentPriority.DETAIL) { current.detail(id) }
         val book = if (fetched.chapters.isEmpty()) fetched.copy(chapters = state.value.detail?.takeIf { it.id == id }?.chapters.orEmpty()) else fetched
-        store.remember(current.source, book)
-        val (favorite, progress) = data.worldData(identity.world, ::active) { dao ->
-            dao.putVisit(BrowseVisit("online", current.source, id, book.title, System.currentTimeMillis()))
-            val favorite = dao.onlineBook(current.source, id)?.favorite == true
-            val progress = dao.onlineProgress(current.source, id)
-            favorite to progress
-        }
+        require(book.id == id)
+        val (favorite, progress) = data.worldData(identity.world, ::foreground) { it.detailReading(current.source, id, book.title) }
         if (active()) state.update { it.copy(detail = book, favorite = favorite, progress = progress) }
         cache.write(detailJson(book))
         cache.information(detailInformation(book))
@@ -183,7 +181,15 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
         store.save(next); client?.close(); client = null
         state.update { it.copy(settings = next, source = JM_SOURCE, books = emptyList(), page = 0, next = null, message = "已退出，书库和进度保留") }
     }
-    suspend fun cover(id: String): Bitmap = jmCover(data, session, client(), id)
+    private val covers = OnlineBookInformationStore(data, session)
+    suspend fun cover(source: String, id: String): Bitmap {
+        if (source != state.value.source) throw CancellationException()
+        return covers.coverOrLoad(source, id) {
+            val api = client()
+            if (api.source != source) throw CancellationException()
+            jmCover(data, session, api, id)
+        }
+    }
     override fun onCleared() { stop(); data.clearMemory() }
 }
 
@@ -230,7 +236,7 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
             scope = { enabled -> ImportScopePicker(state.folder, state.folders.map { it.id to it.title }, enabled) { model.favorites(it) } }, pagination = { enabled -> FlowRow {
                 if (state.page > 1) TextButton({ model.favorites(page = state.page - 1) }, enabled = enabled) { Text("上一页") }
                 state.next?.let { next -> TextButton({ model.favorites(page = next) }, enabled = enabled) { Text("下一页") } }
-            } }, cover = { book -> PrivateSourceCover(session, state.source, book.manga, book.title) { model.cover(book.manga) } })
+            } }, cover = { book -> PrivateSourceCover(session, state.source, book.manga, book.title) { model.cover(it, book.manga) } })
         return
     }
     BookResultsLayout(enabled = !favorites) { columns ->
@@ -254,9 +260,10 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
                 TextButton(model::clearHistory, enabled = !state.busy) { Text("清空当前账号搜索历史") }
             }
             item { JmFeedback(model, state) }
-            bookGridItems(state.books, columns, { it.id }) { book ->
+            val coverSource = state.source
+            bookGridItems(state.books, columns, { it.id }, warm = { model.cover(coverSource, it.id) }) { book ->
                 BookResultCard(book.title, grid = !favorites, metadata = book.author, cover = {
-                    PrivateSourceCover(session, state.source, book.id, book.title) { model.cover(book.id) }
+                    PrivateSourceCover(session, state.source, book.id, book.title) { model.cover(it, book.id) }
                 }, open = { open(state.source, book.id) })
             }
 
@@ -325,7 +332,7 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
 @Composable internal fun JmDetailPage(session: WorldSession, source: String, id: String, back: () -> Unit,
     read: (String) -> Unit, tag: (String) -> Unit, download: () -> Unit = {}, searchAuthor: ((String) -> Unit)? = null) {
     val model = jmModel(session, source); val state by model.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.ready, state.source, state.settings) { if (state.ready && state.detail == null) model.detail(id) }
+    LaunchedEffect(state.ready, state.source, state.settings) { if (state.ready && state.detail == null) model.detail(id, useRecent = true) }
     ReferenceRefreshColumn(modifier = Modifier.fillMaxSize(), refreshing = state.busy, refresh = { model.detail(id) },
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { DetailHeading(back, sourceName = discoverySourceName(source)) }
@@ -336,7 +343,7 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
         item { JmFeedback(model, state) }
         state.detail?.let { book ->
             item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DetailHero(book.title, { PrivateSourceCover(session, source, book.id, book.title, coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(id) } }, tags = {
+                DetailHero(book.title, { PrivateSourceCover(session, source, book.id, book.title, coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(it, id) } }, tags = {
                     WorkTags(book.tags.map { it to it }) { value, _ -> tag(value) }
                 }) {
                     DetailAuthors(book.author.split(" / ").map { it to it }, searchAuthor)
@@ -345,12 +352,12 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
                 }
                 DetailActions(state.favorite, state.busy, toggleFavorite = model::favorite, download = download,
                     read = { (state.resume ?: book.chapters.firstOrNull()?.id)?.let(read) },
-                    canRead = (state.resume != null || book.chapters.isNotEmpty()) && !state.busy, hasProgress = state.resume != null,
+                    canRead = state.resume != null || book.chapters.isNotEmpty(), hasProgress = state.resume != null,
                     description = book.description, descriptionIdentity = "$source:${book.id}",
                     readingPosition = readingPosition(state.progress, book.chapters.mapIndexed { index, chapter -> DetailCatalogEntry(chapter.id, chapterTitle(chapter.title, index + 1)) }))
             } }
-            if (book.chapters.size > 1) item { RecordedDetailCatalog(session, source, id, book.chapters.mapIndexed { index, chapter -> DetailCatalogEntry(chapter.id, chapterTitle(chapter.title, index + 1)) }, state.resume, read,
-                enabled = !state.busy) }
+            if (book.chapters.size > 1) item { RecordedDetailCatalog(session, source, id,
+                book.chapters.mapIndexed { index, chapter -> DetailCatalogEntry(chapter.id, chapterTitle(chapter.title, index + 1)) }, state.resume, read) }
 
         }
     }

@@ -12,7 +12,7 @@ internal data class CopyChaptersState(val groupId: String? = null, val items: Li
 
 /** One selected group in one detail entry. A late previous-group page cannot publish. */
 internal class CopyChaptersController(private val scope: CoroutineScope, private val accepts: () -> Boolean,
-    private val restore: suspend (String) -> CopyChaptersState? = { null },
+    private val restore: suspend (String) -> DetailSnapshot<CopyChaptersState>? = { null },
     private val save: suspend (CopyChaptersState) -> Unit = {},
     private val load: suspend (String, SourcePageRequest) -> SourceChapterPage) {
     private val mutable = MutableStateFlow(CopyChaptersState())
@@ -23,10 +23,10 @@ internal class CopyChaptersController(private val scope: CoroutineScope, private
         if (id != state.value.groupId) { leave(); mutable.value = CopyChaptersState(groupId = id) }
         start()
     }
-    fun start() { if (!state.value.attempted) refresh() }
+    fun start() { if (!state.value.attempted) fetch(false, useRecent = true) }
     fun refresh() { fetch(false) }
     fun more() { fetch(true) }
-    private fun fetch(append: Boolean) {
+    private fun fetch(append: Boolean, useRecent: Boolean = false) {
         val old = state.value
         val group = old.groupId ?: return
         if (!accepts() || old.busy) return
@@ -37,7 +37,9 @@ internal class CopyChaptersController(private val scope: CoroutineScope, private
             try {
                 if (!append && !old.loaded) restore(group)?.let { cached ->
                     ensureActive(); if (!accepts() || ticket != revision) return@launch
-                    mutable.value = cached.copy(busy = true, attempted = true, loaded = true)
+                    val reuse = useRecent && cached.recent
+                    mutable.value = cached.value.copy(busy = !reuse, attempted = true, loaded = true)
+                    if (reuse) return@launch
                 }
                 val result = load(group, page)
                 ensureActive(); if (!accepts() || ticket != revision) return@launch

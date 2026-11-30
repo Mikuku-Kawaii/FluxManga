@@ -458,6 +458,14 @@ class WorldDataStore(context: Context, private val namespace: String = "business
         (if (key.resourceId.startsWith("reader-session:")) key.resourceId.removePrefix("reader-session:").substringBefore(':') + "_" else "") + hash(aad(key)))
     private fun resourceLimit(key: ResourceKey) = if (key.manga.world == PrototypeWorld.NSFW || key.resourceId.startsWith("reader-session:"))
         BoundedResourceInput.PRIVATE_BYTES else BoundedResourceInput.PUBLIC_BYTES
+    /** Public display files contain plain encoded data and don't need a Room connection or a payload key. */
+    private fun <T> withResourceKey(key: ResourceKey, action: (ByteArray?) -> T): T {
+        val world = key.manga.world
+        val display = key.resourceId == "library-cover-v1" || key.resourceId == "catalog-page-v1" ||
+            (world == PrototypeWorld.NSFW && (key.resourceId == "cover-v1" || key.resourceId == "cover-url-v1"))
+        if (display && world == PrototypeWorld.SFW) return action(null)
+        return database(world, seed = !display) { _, secret -> action(secret.takeIf { world == PrototypeWorld.NSFW }) }
+    }
     internal suspend fun removeReaderResource(key: ResourceKey) = io {
         require(key.resourceId.startsWith("reader-session:"))
         synchronized(memory) { memory.remove(MemoryResourceKey(namespace, key)) }
@@ -475,7 +483,7 @@ class WorldDataStore(context: Context, private val namespace: String = "business
             operation.check()
             val epoch = memoryEpoch.get()
             require(bytes.size <= resourceLimit(key))
-            database(key.manga.world) { _, secret ->
+            withResourceKey(key) { secret ->
                 operation.check()
                 val file = cacheFile(key)
                 check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
@@ -484,7 +492,7 @@ class WorldDataStore(context: Context, private val namespace: String = "business
                 val atomic = AtomicFile(file)
                 val stream = atomic.startWrite()
                 try {
-                    stream.write(if (key.manga.world == PrototypeWorld.NSFW) seal(bytes, secret, aad(key)) else bytes)
+                    stream.write(if (secret != null) seal(bytes, secret, aad(key)) else bytes)
                     operation.check()
                     atomic.finishWrite(stream)
                 } catch (failure: Exception) { atomic.failWrite(stream); throw failure }
@@ -512,13 +520,13 @@ class WorldDataStore(context: Context, private val namespace: String = "business
                 val epoch = memoryEpoch.get()
                 owned = synchronized(memory) { memory.get(MemoryResourceKey(namespace, key))?.copyOf() }
                 if (owned == null) cacheFile(key).takeIf { it.exists() }?.let { file ->
-                    database(key.manga.world) { _, secret ->
-                        val private = key.manga.world == PrototypeWorld.NSFW
+                    withResourceKey(key) { secret ->
+                        val private = secret != null
                         val limit = resourceLimit(key) + if (private) BoundedResourceInput.ENVELOPE_BYTES else 0
                         val raw = AtomicFile(file).openRead().use { BoundedResourceInput.read(it, limit, ::active) }
                         try {
                             active()
-                            owned = if (private) open(raw, secret, aad(key)) else raw
+                            owned = if (secret != null) open(raw, secret, aad(key)) else raw
                             active()
                             file.setLastModified(System.currentTimeMillis())
                             val value = requireNotNull(owned)

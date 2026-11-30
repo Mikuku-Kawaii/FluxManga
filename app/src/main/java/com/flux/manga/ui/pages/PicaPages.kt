@@ -121,28 +121,32 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
         val added = store.importPage(source, rows)
         state.update { it.copy(message = "新增 $added 本，保留已有 ${rows.size - added} 本；可继续读取其他页") }
     }
-    fun detail(id: String): Unit = work({ detail(id) }, readingDetail = true) {
+    fun detail(id: String, useRecent: Boolean = false): Unit = work({ detail(id) }, readingDetail = true) {
         val api = client()
         val cache = DetailPageCache(getApplication<Application>(), session, api.source, id)
-        cache.decode(parse = ::picaDetail)?.let { cached ->
-            val reading = data.worldData(identity.world, ::active) { dao -> (dao.onlineBook(api.source, id)?.favorite == true) to dao.onlineProgress(api.source, id) }
+        cache.decode(parse = ::picaDetail)?.takeIf { it.value.id == id }?.let { snapshot ->
+            val cached = snapshot.value
+            val reuse = useRecent && snapshot.recent
+            val reading = data.worldData(identity.world, ::foreground) { it.detailReading(api.source, id, cached.title.takeIf { reuse }) }
             if (active()) state.update { it.copy(book = cached, favorite = reading.first, progress = reading.second) }
+            if (reuse) return@work
         }
-        val book = api.detail(id)
-        store.remember(api.source, book)
-        val reading = data.worldData(identity.world, ::active) { dao ->
-            dao.putVisit(BrowseVisit("online", api.source, id, book.title, System.currentTimeMillis()))
-            (dao.onlineBook(api.source, id)?.favorite == true) to dao.onlineProgress(api.source, id)
-        }
+        val book = ContentRequests.run(api.source, ContentPriority.DETAIL) { api.detail(id) }
+        require(book.id == id)
+        val reading = data.worldData(identity.world, ::foreground) { it.detailReading(api.source, id, book.title) }
         state.update { it.copy(book = book, favorite = reading.first, progress = reading.second) }
         cache.write(detailJson(book))
         cache.information(detailInformation(book))
     }
-    fun chapters(id: String): Unit = work({ chapters(id) }) {
+    fun chapters(id: String, useRecent: Boolean = false): Unit = work({ chapters(id) }) {
         val api = client()
         val cache = DetailPageCache(getApplication<Application>(), session, api.source, id)
-        cache.decode("chapters", ::picaChapters)?.let { cached -> if (active()) state.update { it.copy(chapters = cached) } }
-        val rows = (api.allChapters(id) + state.value.chapters).distinctBy { it.order }.sortedBy { it.order }
+        cache.decode("chapters", ::picaChapters)?.let { snapshot ->
+            if (foreground()) state.update { it.copy(chapters = snapshot.value) }
+            if (useRecent && snapshot.recent && snapshot.value.isNotEmpty()) return@work
+        }
+        val fetched = ContentRequests.run(api.source, ContentPriority.DETAIL) { api.allChapters(id) }
+        val rows = (fetched + state.value.chapters).distinctBy { it.order }.sortedBy { it.order }
         if (active()) state.update { it.copy(chapters = rows, message = if (rows.isEmpty()) "暂无章节" else null) }
         cache.write(picaChaptersJson(rows), "chapters")
     }
@@ -198,7 +202,15 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
         recovery.forget(logout = false)
         state.update { it.copy(autoLogin = false, message = "已关闭自动登录，当前账号会话保留") }
     }
-    suspend fun cover(book: PicaBook) = picaCover(data, session, client(), book.id, book)
+    private val covers = OnlineBookInformationStore(data, session)
+    suspend fun cover(source: String, book: PicaBook): android.graphics.Bitmap {
+        if (source != state.value.source) throw CancellationException()
+        return covers.coverOrLoad(source, book.id) {
+            val api = client()
+            if (api.source != source) throw CancellationException()
+            picaCover(data, session, api, book.id, book)
+        }
+    }
     override fun onCleared() { stop(); data.clearMemory() }
 }
 
@@ -333,7 +345,7 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
                 state.next?.let { next -> TextButton({ model.browse("favorites", initial, next) }, enabled = enabled) { Text("下一页") } }
             } }, cover = { entry -> state.source?.let { source ->
                 val book = state.books.first { it.id == entry.key }
-                PrivateSourceCover(session, source, book.id, book.title) { model.cover(book) }
+                PrivateSourceCover(session, source, book.id, book.title) { model.cover(it, book) }
             } })
         return
     }
@@ -362,9 +374,10 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
                 TextButton({ model.browse(kind, initial, state.page.coerceAtLeast(1)) }, enabled = state.ready && state.account != null && !state.busy) { Text("刷新当前列表") }
             }
             items(state.categories, key = { "category:$it" }) { category -> TextButton({ list("category", category, state.source) }) { Text(category) } }
-            bookGridItems(state.books, columns, { it.id }) { book ->
+            val coverSource = state.source
+            bookGridItems(state.books, columns, { it.id }, warm = { book -> coverSource?.let { model.cover(it, book) } }) { book ->
                 BookResultCard(book.title, grid = kind != "favorites", metadata = book.author, cover = {
-                    PrivateSourceCover(session, requireNotNull(state.source), book.id, book.title) { model.cover(book) }
+                    PrivateSourceCover(session, requireNotNull(state.source), book.id, book.title) { model.cover(it, book) }
                 }, open = { open(requireNotNull(state.source), book.id) })
             }
             if (state.page > 0) item {
@@ -381,10 +394,10 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
 @Composable internal fun PicaDetailPage(session: WorldSession, source: String, id: String, back: () -> Unit,
     read: (String) -> Unit, list: (String, String) -> Unit, download: () -> Unit = {}, searchAuthor: ((String) -> Unit)? = null) {
     val model = picaModel(session, source); val state by model.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.ready, state.account) { if (state.ready && state.book == null) model.detail(id) }
+    LaunchedEffect(state.ready, state.account) { if (state.ready && state.book == null) model.detail(id, useRecent = true) }
     var requestedChapters by remember(state.account?.uid) { mutableStateOf(false) }
     LaunchedEffect(state.book, state.busy) {
-        if (state.book != null && !state.busy && !requestedChapters && state.chapters.isEmpty()) { requestedChapters = true; model.chapters(id) }
+        if (state.book != null && !state.busy && !requestedChapters && state.chapters.isEmpty()) { requestedChapters = true; model.chapters(id, useRecent = true) }
     }
     ReferenceRefreshColumn(modifier = Modifier.fillMaxSize(), refreshing = state.busy, refresh = { model.detail(id) },
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -395,7 +408,7 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
         }
         item { PicaFeedback(model, state) }
         state.book?.let { book -> item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            DetailHero(book.title, { PrivateSourceCover(session, source, book.id, book.title, coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(book) } }, tags = {
+            DetailHero(book.title, { PrivateSourceCover(session, source, book.id, book.title, coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(it, book) } }, tags = {
                 WorkTags(book.categories.map { it to "category:$it" } + book.tags.map { it to "search:$it" }) { value, _ ->
                     list(value.substringBefore(':'), value.substringAfter(':'))
                 }
@@ -406,7 +419,7 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
             }
             val target = state.resume ?: state.chapters.firstOrNull()?.order?.toString()
             DetailActions(state.favorite, state.busy, toggleFavorite = model::favorite, download = download,
-                read = { target?.let(read) }, canRead = target != null && !state.busy, hasProgress = state.resume != null,
+                read = { target?.let(read) }, canRead = target != null, hasProgress = state.resume != null,
                 description = book.description, descriptionIdentity = "$source:${book.id}",
                 readingPosition = readingPosition(state.progress, state.chapters.map { DetailCatalogEntry(it.order.toString(), chapterTitle(it.title, it.order)) },
                     hasMoreChapters = (book.chapterCount ?: 0) > 1) { index -> state.chapters[index].order })
@@ -414,7 +427,7 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
         if (state.chapters.size != 1) {
             item { TextButton({ model.chapters(id) }, enabled = state.book != null && !state.busy) { Text("刷新章节目录") } }
             item { RecordedDetailCatalog(session, source, id, state.chapters.map { DetailCatalogEntry(it.order.toString(), chapterTitle(it.title, it.order)) }, state.resume, read,
-                busy = state.busy, enabled = !state.busy) }
+                busy = state.busy) }
         }
     }
 }

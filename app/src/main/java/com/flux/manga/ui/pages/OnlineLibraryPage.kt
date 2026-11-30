@@ -77,7 +77,7 @@ internal fun onlineShelfModel(session: WorldSession): OnlineShelfModel {
 
 @Composable
 internal fun OnlineCover(library: OnlineLibrary, sourceId: String, mangaId: String, open: (() -> Unit)? = null, fillWidth: Boolean = false,
-    coverRatio: Float = ReadingSurfaceStyle.bookCoverRatio, integrated: Boolean = false) {
+    coverRatio: Float = ReadingSurfaceStyle.bookCoverRatio, integrated: Boolean = false, coverUrl: String? = null) {
     val visibility by library.visibility.collectAsState()
     val coverEpoch = if (library.privateWorld) visibility.visibilityEpoch else 0L
     val revision by library.coverCache.revision.collectAsState()
@@ -88,14 +88,14 @@ internal fun OnlineCover(library: OnlineLibrary, sourceId: String, mangaId: Stri
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val active = lifecycle.isAtLeast(Lifecycle.State.STARTED) && visibility.foreground &&
         visibility.phase == com.flux.manga.session.SwitchPhase.Stable
-    LaunchedEffect(library, sourceId, mangaId, active, visibility.visibilityEpoch, attempt, revision) {
+    LaunchedEffect(library, sourceId, mangaId, active, visibility.visibilityEpoch, attempt, revision, coverUrl) {
         if (!active) {
             if (library.privateWorld) bitmap = null
             return@LaunchedEffect
         }
         if (bitmap != null) return@LaunchedEffect
         error = null; missing = false
-        if (active) try { bitmap = library.cover(sourceId, mangaId) }
+        if (active) try { bitmap = library.cover(sourceId, mangaId, coverUrl = coverUrl) }
         catch (cancelled: CancellationException) {
             if (currentCoroutineContext().isActive) error = "封面请求已取消"
             throw cancelled

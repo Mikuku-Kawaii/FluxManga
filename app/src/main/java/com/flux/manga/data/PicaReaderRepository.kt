@@ -58,7 +58,7 @@ internal class PicaReaderRepository(context: Context, private val session: World
         val failed = requireNotNull(images[key.resourceId])
         try { return client().image(failed.url) }
         catch (failure: Exception) {
-            if (!failure.isExpiredPicaImage()) throw failure
+            if (!failure.isExpiredImageAddress()) throw failure
             refreshPages.withLock {
                 // Concurrent failed images share the same address refresh.
                 if ((pageRevisions[chapter] ?: 0L) == version && images[key.resourceId] == failed) {

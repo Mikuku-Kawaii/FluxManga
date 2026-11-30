@@ -40,22 +40,24 @@ internal fun privateCache(data: WorldDataStore) = object : PrivateEncodedCache {
 internal fun privateImageInput(bytes: ByteArray) = object : ByteArrayInputStream(bytes) {
     override fun close() { bytes.fill(0); super.close() }
 }
-internal suspend fun picaCover(data: WorldDataStore, session: WorldSession, client: PicaClient, id: String, book: PicaBook? = null): Bitmap {
+internal suspend fun picaCover(data: WorldDataStore, session: WorldSession, client: PicaClient, id: String, book: PicaBook? = null,
+    coverUrl: String? = null): Bitmap {
     val identity = session.identity.value
     require(isPicaSource(client.source) && picaId(id) && (book == null || book.id == id))
     val key = ResourceKey(SampleKey(identity.world, client.source, id), "cover-v1")
     return PrivateImagePipeline(key.manga, privateCache(data), PrivateImageTransport {
-        val saved = if (book == null) readDisplayCache { data.resource(key.copy(resourceId = "cover-url-v1")) {
+        val supplied = book?.cover?.takeIf(String::isNotBlank) ?: coverUrl
+        val saved = if (supplied == null) readDisplayCache { data.resource(key.copy(resourceId = "cover-url-v1")) {
             session.accepts(identity) && session.state.value.foreground
         } } else null
-        val address = try { book?.cover ?: saved?.toString(Charsets.UTF_8) }
+        val address = try { supplied ?: saved?.toString(Charsets.UTF_8) }
             finally { saved?.fill(0) }
         val item = if (address == null) client.detail(id) else book
         if (item != null) rememberPicaCover(data, session, client.source, item)
         val url = address ?: requireNotNull(item).cover
         val bytes = try { client.image(url) }
         catch (failure: Exception) {
-            if (!failure.isExpiredPicaImage()) throw failure
+            if (!failure.isExpiredImageAddress()) throw failure
             val fresh = client.detail(id)
             rememberPicaCover(data, session, client.source, fresh)
             client.image(fresh.cover)
@@ -73,7 +75,7 @@ internal suspend fun picaCover(data: WorldDataStore, session: WorldSession, clie
 }
 
 /** Image-only 403/404/410 may mean an expired signed URL; API auth failures never use this rule. */
-internal fun Exception.isExpiredPicaImage(): Boolean = when (this) {
+internal fun Exception.isExpiredImageAddress(): Boolean = when (this) {
     is com.flux.manga.core.SourceException.NotFound,
     is com.flux.manga.core.SourceException.AuthenticationRequired -> true
     is com.flux.manga.core.SourceException.HttpStatus -> status.toInt() in listOf(403, 404, 410)

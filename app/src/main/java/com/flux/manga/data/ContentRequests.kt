@@ -5,18 +5,29 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
 internal enum class ContentPriority { READER, DETAIL, NEIGHBOR, COVER, CHAPTER, REFRESH, PRELOAD }
-internal class ContentPriorityContext(val priority: ContentPriority) : AbstractCoroutineContextElement(Key) {
+internal class ContentPriorityContext(priority: ContentPriority) : AbstractCoroutineContextElement(Key) {
+    @Volatile var priority = priority
+        internal set
     companion object Key : CoroutineContext.Key<ContentPriorityContext>
 }
 
 /** Network work only. Disk cache hits never queue here; running transports keep their cancellation contract. */
 internal object ContentRequests {
     private class Lease : AbstractCoroutineContextElement(Key) { companion object Key : CoroutineContext.Key<Lease> }
-    private data class Waiting(val source: String, val priority: ContentPriority, val ready: CompletableDeferred<Unit>)
+    private class Waiting(val source: String, val context: ContentPriorityContext, val ready: CompletableDeferred<Unit>) {
+        val priority get() = context.priority
+    }
     private val lock = Any()
     private val waiting = mutableListOf<Waiting>()
     private val running = mutableListOf<Waiting>()
-    private fun Waiting.background() = priority >= ContentPriority.CHAPTER
+    // Leave a source slot available for a newly visible page while strip and chapter workers run.
+    private fun Waiting.background() = priority == ContentPriority.NEIGHBOR || priority >= ContentPriority.CHAPTER
+    fun promote(context: ContentPriorityContext, priority: ContentPriority) = synchronized(lock) {
+        if (priority < context.priority) {
+            context.priority = priority
+            drain()
+        }
+    }
     private fun drain() {
         while (running.size < 4) {
             val next = waiting.filter { candidate ->
@@ -33,7 +44,7 @@ internal object ContentRequests {
     suspend fun <T> run(source: String, default: ContentPriority, block: suspend () -> T): T {
         if (currentCoroutineContext()[Lease] != null) return block()
         val provider = SourceKind.of(source)?.takeUnless { it == SourceKind.KOMGA }?.name ?: source
-        val ticket = Waiting(provider, currentCoroutineContext()[ContentPriorityContext]?.priority ?: default, CompletableDeferred())
+        val ticket = Waiting(provider, currentCoroutineContext()[ContentPriorityContext] ?: ContentPriorityContext(default), CompletableDeferred())
         synchronized(lock) { waiting += ticket; drain() }
         try { ticket.ready.await(); currentCoroutineContext().ensureActive(); return withContext(Lease()) { block() } }
         finally { synchronized(lock) {

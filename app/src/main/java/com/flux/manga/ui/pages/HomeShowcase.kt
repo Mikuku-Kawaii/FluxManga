@@ -84,7 +84,7 @@ internal fun DiscoveryHomeShowcase(session: WorldSession, configuration: SourceD
                 else HomeCoverPlaceholders(columns)
                 if (state.status == DiscoveryStatus.FAILED) TextButton(configuration::refresh) { Text("重试图源配置") }
             } }
-            if (updates != null) bookGridItems(updated.take(9), columns, { "${it.key.sourceId}:${it.key.mangaId}" }) { card ->
+            if (updates != null) bookGridItems(updated.take(9), columns, { "${it.key.sourceId}:${it.key.mangaId}" }, warm = updates.library::warmCover) { card ->
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     DiscoveryGridBook(updates.library, card, open)
                     HomeUpdateMetadata(updates, card)
@@ -94,7 +94,7 @@ internal fun DiscoveryHomeShowcase(session: WorldSession, configuration: SourceD
                 item("more-heading") { Box {
                     DiscoverySectionHeading("更多推荐", "home-more-recommendations") { section(DiscoverySection.RECOMMENDATIONS) }
                 } }
-                bookGridItems(remaining, columns, { "recommended:${it.key.sourceId}:${it.key.mangaId}" }) { card ->
+                bookGridItems(remaining, columns, { "recommended:${it.key.sourceId}:${it.key.mangaId}" }, warm = recommendations.library::warmCover) { card ->
                     DiscoveryGridBook(recommendations.library, card, open)
                 }
             }
@@ -237,7 +237,7 @@ private fun HomeFeaturedBook(session: WorldSession, model: MixedDiscoveryModel, 
         modifier = Modifier.recommendationCardFrame(layout), shape = ReadingSurfaceStyle.cardShape,
         color = ReadingSurfaceStyle.card, border = ReadingSurfaceStyle.border) {
         FeaturedCardFrame(cover = {
-            OnlineCover(model.library, card.key.sourceId, card.key.mangaId, fillWidth = true, integrated = true)
+            OnlineCover(model.library, card.key.sourceId, card.key.mangaId, fillWidth = true, integrated = true, coverUrl = card.coverUrl)
             val caption = listOfNotNull(information?.status?.trim()?.takeIf(String::isNotEmpty),
                 loaded?.chapters?.let { "${it}话" }).joinToString(" · ")
             if (caption.isNotEmpty()) Text(caption, Modifier.align(Alignment.BottomStart).fillMaxWidth()

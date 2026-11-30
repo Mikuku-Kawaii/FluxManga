@@ -1,11 +1,13 @@
 package com.flux.manga.ui.pages
 
 import android.app.Application
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.flux.manga.data.AggregateSearchRepository
-import com.flux.manga.data.OnlineLibrary
+import com.flux.manga.data.*
 import com.flux.manga.session.WorldSession
+import kotlinx.coroutines.*
+import java.time.Instant
 
 internal class AggregateSearchModel(app: Application, session: WorldSession, komgaId: String?) : ViewModel() {
     private val repository = AggregateSearchRepository(app, session, komgaId)
@@ -18,4 +20,66 @@ internal class AggregateSearchModel(app: Application, session: WorldSession, kom
             blacklist.apply(com.flux.manga.data.ContentRequests.run(source, com.flux.manga.data.ContentPriority.DETAIL) { repository.search(source, query, page) })
         }
     val historyScope = aggregateSearchScope(repository.sources)
+
+    private val dateStore by lazy { OnlineBookInformationStore(WorldDataStore(app), session) }
+    private val dateLoader by lazy { OnlineBookInformationLoader(app, session) }
+    private val checkedCache = mutableSetOf<MangaKey>()
+    private val attemptedDetails = mutableSetOf<MangaKey>()
+    private val dates = mutableStateMapOf<MangaKey, Instant>()
+    val updateDates: Map<MangaKey, Instant> get() = dates.toMap()
+
+    /** Only date sort asks for extra data. Copy/Baozi search lists omit dates, so
+     * use their existing detail loader for a small number of top matches. */
+    suspend fun loadUpdateDates(cards: List<MangaCard>) {
+        val eligible = cards.filter { card ->
+            val source = card.key.sourceId
+            !source.startsWith("komga-") && !isEhSource(source) && !isExSource(source) && searchUpdateTime(card) == null
+        }
+        val uncached = eligible.map { it.key }.filterNot(checkedCache::contains)
+        if (uncached.isNotEmpty()) {
+            val cached = try { dateStore.readContentUpdates(uncached) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { emptyMap() }
+            currentCoroutineContext().ensureActive()
+            if (!repository.isActive()) return
+            checkedCache.addAll(uncached)
+            cached.forEach { (key, raw) -> searchUpdateTime(raw)?.let { dates[key] = it } }
+        }
+        val providers = search.sources.mapNotNull { SourceKind.of(it) }.distinct().filter { it == SourceKind.COPY || it == SourceKind.BAOZI }
+        val budget = if (providers.size == 1) 8 else 4
+        val remaining = providers.associateWith { provider ->
+            (budget - attemptedDetails.count { SourceKind.of(it.sourceId) == provider }).coerceAtLeast(0)
+        }.toMutableMap()
+        val candidates = eligible.mapNotNull { card ->
+            val key = card.key
+            if (key in dates || key in attemptedDetails) return@mapNotNull null
+            val provider = SourceKind.of(key.sourceId) ?: return@mapNotNull null
+            val available = remaining[provider]?.takeIf { it > 0 } ?: return@mapNotNull null
+            remaining[provider] = available - 1
+            key
+        }
+        for (batch in candidates.chunked(2)) {
+            // Apply completed lookups together so individual responses do not shuffle the grid.
+            val resolved = coroutineScope {
+                batch.map { key ->
+                    async {
+                        try {
+                            val info = withContext(ContentPriorityContext(ContentPriority.PRELOAD)) {
+                                dateLoader.load(key.sourceId, key.mangaId, refreshMetadata = true,
+                                    loadCover = false, loadChapters = false).info
+                            }
+                            key to info.takeIf { it.contentUpdated && it.detailsReady }?.updated?.let(::searchUpdateTime)
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { key to null }
+                    }
+                }.awaitAll()
+            }
+            currentCoroutineContext().ensureActive()
+            if (!repository.isActive()) return
+            resolved.forEach { (key, date) ->
+                attemptedDetails.add(key)
+                if (date != null) dates[key] = date
+            }
+        }
+    }
 }

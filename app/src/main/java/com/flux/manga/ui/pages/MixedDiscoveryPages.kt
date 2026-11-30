@@ -297,7 +297,7 @@ private fun MixedBookList(model: MixedDiscoveryModel, title: String, back: () ->
                     MixedResultEmpty(visibleFeeds, state, cards.size, activeSource != null, { selectSource(null) }, "暂无作品")
                 }
             } }
-            bookGridItems(cards, columns, { "${it.key.sourceId}:${it.key.mangaId}" }) {
+            bookGridItems(cards, columns, { "${it.key.sourceId}:${it.key.mangaId}" }, warm = model.library::warmCover) {
                 if (grid) DiscoveryGridBook(model.library, it, open) else DiscoveryFeedBook(model.library, it, open)
             }
             item("more") { MixedPagination(model.feed, state, scroll, visibleFeeds) }

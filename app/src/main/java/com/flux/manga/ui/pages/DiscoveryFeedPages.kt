@@ -49,7 +49,7 @@ internal fun DiscoveryFeedSummary(session: WorldSession, sourceId: String, secti
                 open(sourceId, card.key.mangaId)
             }) {
                 Column(verticalArrangement = Arrangement.spacedBy(ReadingSurfaceStyle.stackedBookTitleGap)) {
-                    OnlineCover(model.library, sourceId, card.key.mangaId)
+                    OnlineCover(model.library, sourceId, card.key.mangaId, coverUrl = card.coverUrl)
                     Text(card.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
                 TextButton(onClick = { open(sourceId, card.key.mangaId) }) { Text("查看详情") }
@@ -81,7 +81,7 @@ internal fun DiscoveryFeedList(session: WorldSession, sourceId: String, section:
 @Composable
 internal fun DiscoveryFeedBook(library: OnlineLibrary, card: MangaCard, open: (String, String) -> Unit) {
     BookResultCard(card.title, { open(card.key.sourceId, card.key.mangaId) }, grid = false, metadata = card.author) {
-        OnlineCover(library, card.key.sourceId, card.key.mangaId, fillWidth = true)
+        OnlineCover(library, card.key.sourceId, card.key.mangaId, fillWidth = true, coverUrl = card.coverUrl)
     }
 }
 

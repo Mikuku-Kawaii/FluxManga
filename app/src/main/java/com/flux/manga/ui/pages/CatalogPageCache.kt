@@ -59,7 +59,8 @@ internal class CatalogPageCache(private val context: Context, private val sessio
                 if (row.isNull("pages")) null else row.getInt("pages"), row.getBoolean("available"), author = row.getString("author"),
                 updatedAt = row.optString("updatedAt").takeUnless { it.isBlank() || it == "null" },
                 latestChapter = row.optString("latestChapter").takeUnless { it.isBlank() || it == "null" },
-                sourceTags = row.optJSONArray("sourceTags")?.let { tags -> List(tags.length()) { tags.getString(it) } })
+                sourceTags = row.optJSONArray("sourceTags")?.let { tags -> List(tags.length()) { tags.getString(it) } },
+                coverUrl = if (identity.world == PrototypeWorld.NSFW) row.optString("coverUrl").takeIf(String::isNotBlank) else null)
         }, next = continuation(json), attempted = true, loaded = true, fetchedAt = json.optLong("fetchedAt"))
     }
 
@@ -69,6 +70,7 @@ internal class CatalogPageCache(private val context: Context, private val sessio
             .put("title", card.title).put("pages", card.pageCount ?: JSONObject.NULL)
             .put("available", card.available).put("author", card.author)
             .put("updatedAt", card.updatedAt ?: JSONObject.NULL).put("latestChapter", card.latestChapter ?: JSONObject.NULL)
+            .put("coverUrl", card.coverUrl?.takeIf { identity.world == PrototypeWorld.NSFW })
             .put("sourceTags", card.sourceTags?.let { JSONArray(it) } ?: JSONObject.NULL)) }
         write(withContinuation(JSONObject().put("cards", cards).put("fetchedAt", state.fetchedAt), state.next), query)
     }

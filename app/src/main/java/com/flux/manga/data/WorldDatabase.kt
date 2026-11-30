@@ -27,6 +27,8 @@ data class LocalBook(val sourceId: String = "cbz", val mangaId: String, val titl
 data class LocalPage(val sourceId: String = "cbz", val mangaId: String, val ordinal: Int,
                      val entryName: String, val mimeType: String, val width: Int, val height: Int)
 
+data class LocalBookSummary(@Embedded val book: LocalBook, val pageCount: Int)
+
 @Dao
 interface WorldDao : ReadingStatisticsDao, RecordExportDao {
     @Query("SELECT * FROM local_bookmarks WHERE sourceId = :source AND mangaId = :manga ORDER BY ordinal, fraction, createdAt, id")
@@ -91,6 +93,10 @@ interface WorldDao : ReadingStatisticsDao, RecordExportDao {
     @Query("SELECT * FROM reading_progress WHERE sourceId = :source AND mangaId = :id") fun progress(source: String, id: String): ReadingProgress?
     @Insert(onConflict = OnConflictStrategy.REPLACE) fun putProgress(progress: ReadingProgress)
     @Query("SELECT * FROM local_books ORDER BY importedAt DESC, mangaId") fun localBooks(): List<LocalBook>
+    @Query("SELECT b.*, (SELECT COUNT(*) FROM local_pages p WHERE p.sourceId = b.sourceId AND p.mangaId = b.mangaId) AS pageCount " +
+        "FROM local_books b ORDER BY b.importedAt DESC, b.mangaId")
+    fun localBookSummaries(): List<LocalBookSummary>
+    @Query("SELECT * FROM reading_progress") fun localProgressRows(): List<ReadingProgress>
     @Query("SELECT * FROM local_books WHERE sourceId = :source AND mangaId = :id") fun localBook(source: String, id: String): LocalBook?
     @Query("SELECT * FROM local_books WHERE sha256 = :hash") fun localByHash(hash: String): LocalBook?
     @Query("SELECT * FROM local_pages WHERE sourceId = :source AND mangaId = :id ORDER BY ordinal") fun localPages(source: String, id: String): List<LocalPage>

@@ -119,18 +119,18 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
         val added = store.importPage(state.value.source, books)
         state.update { it.copy(message = "新增 $added 本，保留已有 ${books.size - added} 本；可继续下一批") }
     }
-    fun detail(id: String): Unit = work({ detail(id) }, readingDetail = true) {
+    fun detail(id: String, useRecent: Boolean = false): Unit = work({ detail(id) }, readingDetail = true) {
         val api = client()
         val cache = DetailPageCache(getApplication<Application>(), session, api.source, id)
-        cache.decode(parse = ::ehDetail)?.let { cached ->
-            val reading = data.worldData(identity.world, ::active) { dao -> (dao.onlineBook(api.source, id)?.favorite == true) to dao.onlineProgress(api.source, id) }
+        cache.decode(parse = ::ehDetail)?.takeIf { it.value.id == id }?.let { snapshot ->
+            val cached = snapshot.value
+            val reuse = useRecent && snapshot.recent
+            val reading = data.worldData(identity.world, ::foreground) { it.detailReading(api.source, id, cached.title.takeIf { reuse }) }
             if (active()) state.update { it.copy(book = cached, favorite = reading.first, progress = reading.second) }
+            if (reuse) return@work
         }
-        val book = api.detail(id); store.remember(api.source, book)
-        val reading = data.worldData(identity.world, ::active) { dao ->
-            dao.putVisit(BrowseVisit("online", api.source, id, book.title, System.currentTimeMillis()))
-            (dao.onlineBook(api.source, id)?.favorite == true) to dao.onlineProgress(api.source, id)
-        }
+        val book = ContentRequests.run(api.source, ContentPriority.DETAIL) { api.detail(id) }
+        val reading = data.worldData(identity.world, ::foreground) { it.detailReading(api.source, id, book.title) }
         state.update { it.copy(book = book, favorite = reading.first, progress = reading.second) }
         cache.write(detailJson(book))
         cache.information(detailInformation(book))
@@ -202,7 +202,15 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
     fun original(value: Boolean): Unit = work({ original(value) }) {
         val next = store.settings().copy(original = value); store.save(next); state.update { it.copy(settings = next, message = "下次打开阅读器生效；阅读位置保留") }
     }
-    suspend fun cover(book: EhBook) = ehCover(data, session, client(), book.id, book)
+    private val covers = OnlineBookInformationStore(data, session)
+    suspend fun cover(source: String, book: EhBook): android.graphics.Bitmap {
+        if (source != state.value.source) throw CancellationException()
+        return covers.coverOrLoad(source, book.id) {
+            val api = client()
+            if (api.source != source) throw CancellationException()
+            ehCover(data, session, api, book.id, book)
+        }
+    }
     override fun onCleared() { stop(); data.clearMemory() }
 }
 
@@ -350,7 +358,7 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
                 batch.next?.let { TextButton({ model.browse(true, it) }, enabled = enabled) { Text("下一批") } }
             } } }, cover = { entry ->
                 val book = state.batch!!.books.first { it.id == entry.key }
-                PrivateSourceCover(session, state.source, book.id, book.title) { model.cover(book) }
+                PrivateSourceCover(session, state.source, book.id, book.title) { model.cover(it, book) }
             })
         return
     }
@@ -367,9 +375,10 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
             if (state.batch == null && state.history.isNotEmpty()) item { FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { state.history.forEach { text ->
                 TextButton({ model.query(text); model.browse(favorites) }, enabled = canBrowse && !state.busy) { Text(text) }
             } }; TextButton(model::clearHistory, enabled = !state.busy) { Text("清空当前来源搜索历史") } }
-            bookGridItems(state.batch?.books.orEmpty(), columns, { it.id }) { book ->
+            val coverSource = state.source
+            bookGridItems(state.batch?.books.orEmpty(), columns, { it.id }, warm = { if (it.cover.isNotBlank()) model.cover(coverSource, it) }) { book ->
                 BookResultCard(book.title, grid = !favorites, metadata = book.category, cover = {
-                    PrivateSourceCover(session, state.source, book.id, book.title) { model.cover(book) }
+                    PrivateSourceCover(session, state.source, book.id, book.title) { model.cover(it, book) }
                 }, open = { open(state.source, book.id) })
             }
             state.batch?.let { batch -> item { Text("本批 ${batch.books.size} 本")
@@ -387,7 +396,7 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
     read: () -> Unit, tag: (String) -> Unit, site: GallerySite = GallerySite.EH, tags: (() -> Unit)? = null, interactions: ((Boolean) -> Unit)? = null, download: () -> Unit = {}, searchAuthor: ((String) -> Unit)? = null) {
     val model = ehModel(session, source, site); val state by model.state.collectAsStateWithLifecycle()
     val translations = galleryTagsModel(session); val translated by translations.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.ready, state.settings.account) { if (state.ready && state.book == null) model.detail(id) }
+    LaunchedEffect(state.ready, state.settings.account) { if (state.ready && state.book == null) model.detail(id, useRecent = true) }
     ReferenceRefreshColumn(modifier = Modifier.fillMaxSize(), refreshing = state.busy, refresh = { model.detail(id) },
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { DetailHeading(back, sourceName = discoverySourceName(source)) }
@@ -397,7 +406,7 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
         }
         item { EhFeedback(model, state) }
         state.book?.let { book -> item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            DetailHero(book.title, { PrivateSourceCover(session, source, book.id, book.title, coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(book) } }, tags = {
+            DetailHero(book.title, { PrivateSourceCover(session, source, book.id, book.title, coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(it, book) } }, tags = {
                 WorkTags(book.tags.map { text ->
                     (if (translated.enabled) translated.dictionary?.label(text) ?: text else text) to text
                 }) { text, _ ->
@@ -411,7 +420,7 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
                 if (book.subtitle.isNotBlank()) DetailInfoText(book.subtitle, label = "副标题")
             }
             DetailActions(state.favorite, state.busy, toggleFavorite = model::favorite, download = download,
-                read = read, canRead = !state.busy, hasProgress = state.resume,
+                read = read, canRead = true, hasProgress = state.resume,
                 readingPosition = readingPosition(state.progress, emptyList()), belowActions = {
                     translated.message?.let { Text("中文标签暂不可用；原标签仍可搜索。", style = MaterialTheme.typography.bodySmall) }
                 })

@@ -91,7 +91,7 @@ internal fun CopyMangaPage(session: WorldSession, back: () -> Unit, open: (Strin
                     SourceBrowseStatus(feed, model.feed::refresh, model.feed::cancel,
                         if (model.submitted.isEmpty()) "图源暂无推荐" else "没有匹配作品，可修改搜索词")
                 }
-                bookGridItems(feed.cards, columns, { "${it.key.sourceId}:${it.key.mangaId}" }) { card ->
+                bookGridItems(feed.cards, columns, { "${it.key.sourceId}:${it.key.mangaId}" }, warm = { model.covers.load(it.key.mangaId) }) { card ->
                     BookResultCard(card.title, { open(card.key.sourceId, card.key.mangaId) }, cover = {
                         CopyMangaCover(model.covers, card.key.mangaId, fillWidth = true)
                     })

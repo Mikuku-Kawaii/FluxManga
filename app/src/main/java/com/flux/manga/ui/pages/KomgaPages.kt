@@ -192,7 +192,7 @@ internal fun KomgaContentPage(session: WorldSession, sourceId: String, mangaId: 
                 }
             }
             if (mangaId == null) {
-                bookGridItems(state.cards, columns, { "book:${it.key.sourceId}:${it.key.mangaId}" }) { card ->
+                bookGridItems(state.cards, columns, { "book:${it.key.sourceId}:${it.key.mangaId}" }, warm = model.library::warmCover) { card ->
                     BookResultCard(card.title, { keyboard?.hide(); open(card.key.mangaId) },
                         titleModifier = Modifier.testTag("komga-book-${card.key.mangaId}"), cover = {
                             OnlineCover(model.library, card.key.sourceId, card.key.mangaId, fillWidth = true)

@@ -8,25 +8,28 @@ internal class DisplayBitmapStore<K : Any>(private val reader: Boolean = false, 
     fun get(key: K): Bitmap? = synchronized(entries) { entries[owner to key]?.bitmap }
     fun put(key: K, bitmap: Bitmap) = synchronized(entries) {
         val id = owner to key
-        entries.remove(id)?.let { bytes -= it.bitmap.allocationByteCount }
+        entries.remove(id)?.let(::discard)
         if (bitmap.allocationByteCount <= capacity) {
             entries[id] = Entry(bitmap, reader, preview)
             bytes += bitmap.allocationByteCount
+            if (!reader) coverBytes += bitmap.allocationByteCount
+            if (preview) previewBytes += bitmap.allocationByteCount
         }
         while (bytes > capacity) {
-            // While reading, distant covers go first, then full-size tiles, then small previews.
-            val victim = entries.entries.firstOrNull { !it.value.reader }
-                ?: entries.entries.firstOrNull { !it.value.preview } ?: entries.entries.first()
-            bytes -= victim.value.bitmap.allocationByteCount
+            // Keep a long reading session's old thumbnails from displacing every sharp tile.
+            val victim = (if (coverBytes > capacity / 8) entries.entries.firstOrNull { !it.value.reader } else null)
+                ?: (if (previewBytes > capacity / 4) entries.entries.firstOrNull { it.value.preview } else null)
+                ?: entries.entries.firstOrNull { it.value.reader && !it.value.preview } ?: entries.entries.first()
+            discard(victim.value)
             entries.remove(victim.key)
         }
     }
-    fun remove(key: K) = synchronized(entries) { entries.remove(owner to key)?.also { bytes -= it.bitmap.allocationByteCount }?.bitmap }
+    fun remove(key: K) = synchronized(entries) { entries.remove(owner to key)?.also(::discard)?.bitmap }
     fun evictAll() = synchronized(entries) {
         val iterator = entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            if (entry.key.first === owner) { bytes -= entry.value.bitmap.allocationByteCount; iterator.remove() }
+            if (entry.key.first === owner) { discard(entry.value); iterator.remove() }
         }
     }
     companion object {
@@ -34,12 +37,19 @@ internal class DisplayBitmapStore<K : Any>(private val reader: Boolean = false, 
         private data class Entry(val bitmap: Bitmap, val reader: Boolean, val preview: Boolean)
         private val entries = LinkedHashMap<Pair<Any, Any>, Entry>(32, .75f, true)
         private var bytes = 0L
+        private var coverBytes = 0L
+        private var previewBytes = 0L
+        private fun discard(entry: Entry) {
+            bytes -= entry.bitmap.allocationByteCount
+            if (!entry.reader) coverBytes -= entry.bitmap.allocationByteCount
+            if (entry.preview) previewBytes -= entry.bitmap.allocationByteCount
+        }
         fun trimMemory(level: Int) = synchronized(entries) {
             val target = if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) 0L else capacity / 2L
             if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
                 val iterator = entries.iterator()
                 while (bytes > target && iterator.hasNext()) {
-                    val entry = iterator.next(); bytes -= entry.value.bitmap.allocationByteCount; iterator.remove()
+                    val entry = iterator.next(); discard(entry.value); iterator.remove()
                 }
             }
         }

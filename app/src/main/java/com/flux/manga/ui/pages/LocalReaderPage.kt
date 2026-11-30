@@ -1,7 +1,6 @@
 package com.flux.manga.ui.pages
 
 import android.app.Application
-import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -49,7 +48,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.IOException
@@ -59,7 +57,7 @@ data class LocalReaderState(val detail: MangaDetail? = null, val position: Reade
     val modeExplicit: Boolean = false, val loading: Boolean = true, val error: String? = null, val saveError: String? = null,
     val saved: Boolean = true, val anchorRevision: Int = 0, val bookmarkError: String? = null)
 
-class LocalReaderViewModel(app: Application, private val session: WorldSession, id: String,
+class LocalReaderViewModel(app: Application, internal val session: WorldSession, id: String,
     private val bookmarkId: String? = null, private val savedState: SavedStateHandle = SavedStateHandle(),
     private val data: WorldDataStore = WorldDataStore(app)) : androidx.lifecycle.AndroidViewModel(app) {
     val library = CbzLibrary(data)
@@ -73,46 +71,29 @@ class LocalReaderViewModel(app: Application, private val session: WorldSession, 
     private var pending: Job? = null
     private var revision = 0L
     private var storedRevision = 0L
-    private val pixels = DisplayBitmapStore<String>(reader = true)
-    private val previews = DisplayBitmapStore<String>(reader = true, preview = true)
     private val previewFiles = ReaderEncodedCache(data, savedState.get<String>("reader-cache-session") ?:
         java.util.UUID.randomUUID().toString().also { savedState["reader-cache-session"] = it })
-    private fun imageKey(page: PageResource, top: Int, bottom: Int, width: Int, whole: Boolean) = "${page.id}:$top:$bottom:$width:$whole"
+    private val images = ReaderTileImages(viewModelScope, previewFiles, { image ->
+        val slot = if (image.bottom == null) "whole-preview:${image.page}"
+            else "preview:${image.page}:${image.top}:${image.bottom}:${image.width}:false"
+        ResourceKey(key, slot)
+    }, {
+        session.state.value.let { if (it.foreground && session.accepts(identity)) it.visibilityEpoch else null }
+    })
+    private fun imageKey(page: PageResource, top: Int, bottom: Int, width: Int, whole: Boolean) =
+        ReaderBitmapKey(page.chapterId, page.id, width, top, if (whole) null else bottom)
     internal fun cached(page: PageResource, top: Int, bottom: Int, width: Int, whole: Boolean) =
-        pixels.get(imageKey(page, top, bottom, width, whole))
-    internal suspend fun preview(page: PageResource, top: Int, bottom: Int, width: Int, whole: Boolean): Bitmap? {
-        val id = imageKey(page, top, bottom, width, whole)
-        previews.get(id)?.let { return it }
-        val bytes = previewFiles.read(ResourceKey(key, "preview:$id")) { session.accepts(identity) } ?: return null
-        return try { withContext(Dispatchers.Default) { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
-            ?.also { currentCoroutineContext().ensureActive(); if (!session.accepts(identity)) throw CancellationException(); previews.put(id, it) } } finally { bytes.fill(0) }
-    }
-    internal suspend fun image(page: PageResource, top: Int, bottom: Int, width: Int, whole: Boolean): Bitmap {
-        cached(page, top, bottom, width, whole)?.let { return it }
-        val id = imageKey(page, top, bottom, width, whole)
-        val image = library.readPage(page, top, bottom, width, whole)
-        currentCoroutineContext().ensureActive()
-        if (!session.accepts(identity)) throw CancellationException()
-        if (!whole && previews.get(id) == null) {
-            val preview = withContext(Dispatchers.Default) {
-                val w = minOf(160, image.width)
-                Bitmap.createScaledBitmap(image, w, (image.height.toLong() * w / image.width).toInt().coerceAtLeast(1), true)
-            }
-            val bytes = withContext(Dispatchers.Default) { java.io.ByteArrayOutputStream().use { output ->
-                check(preview.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, output)); output.toByteArray()
-            } }
-            try { previewFiles.write(ResourceKey(key, "preview:$id"), bytes) { session.accepts(identity) } }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: IOException) { /* The CBZ remains the local source; preview writes are optional. */ }
-            finally { bytes.fill(0) }
-            currentCoroutineContext().ensureActive()
-            if (!session.accepts(identity)) throw CancellationException()
-            previews.put(id, preview)
-        }
-        currentCoroutineContext().ensureActive()
-        if (!session.accepts(identity)) throw CancellationException()
-        pixels.put(id, image)
-        return image
+        images.cached(imageKey(page, top, bottom, width, whole))
+    internal fun cachedPreview(page: PageResource, top: Int, bottom: Int, width: Int, whole: Boolean, spreadWidth: Int?) =
+        images.cachedPreview(imageKey(page, top, bottom, width, whole), spreadWidth)
+    internal suspend fun preview(page: PageResource, top: Int, bottom: Int, width: Int, whole: Boolean) =
+        images.preview(imageKey(page, top, bottom, width, whole))
+    internal suspend fun image(page: PageResource, top: Int, bottom: Int, width: Int, whole: Boolean) =
+        images.image(imageKey(page, top, bottom, width, whole)) { library.readPage(page, top, bottom, width, whole) }
+    internal suspend fun warmTile(tile: ReaderTile, width: Int, previewOnly: Boolean) {
+        if (previewOnly) images.warmPreview(imageKey(tile.page, tile.top, tile.bottom, width, false)) {
+            library.readPage(tile.page, tile.top, tile.bottom, READER_PREVIEW_WIDTH, false)
+        } else image(tile.page, tile.top, tile.bottom, width, false)
     }
     init { load() }
     fun load() {
@@ -191,10 +172,10 @@ class LocalReaderViewModel(app: Application, private val session: WorldSession, 
             }
         }
     }
-    fun releaseDisplay() { pixels.evictAll(); previews.evictAll() }
+    fun releaseDisplay() { images.clear() }
     override fun onCleared() {
         pending?.cancel()
-        pixels.evictAll(); previews.evictAll()
+        releaseDisplay()
         flush().invokeOnCompletion { writer.launch { try { previewFiles.close() } finally { writer.cancel() } } }
     }
 }
@@ -295,6 +276,12 @@ private fun PagedReader(detail: MangaDetail, position: ReaderPosition, model: Lo
     val count = detail.chapter.pages.size
     key(spread) {
         val pager = rememberPagerState(initialPage = position.page / unit) { (count + unit - 1) / unit }
+        val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+        val visibility by model.session.state.collectAsState()
+        val preloadEpoch = visibility.visibilityEpoch.takeIf { lifecycle.isAtLeast(Lifecycle.State.STARTED) && visibility.foreground }
+        PreloadPagerNeighbors(pager, detail.chapter.pages, width, spread, preloadEpoch, pageKey = { it.id }) { _, page, pageWidth ->
+            model.image(page, 0, page.height, pageWidth, true)
+        }
         var zoomedPages by remember(pager.settledPage) { mutableStateOf(emptySet<Int>()) }
         LaunchedEffect(position.page) { if (!pager.isScrollInProgress && pager.settledPage != position.page / unit) pager.scrollToPage(position.page / unit) }
         LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.distinctUntilChanged().collect {
@@ -304,12 +291,14 @@ private fun PagedReader(detail: MangaDetail, position: ReaderPosition, model: Lo
             model.position(((pager.settledPage + it) * unit).coerceIn(0, count - 1))
         }
         ReadingPager(pager, position.mode, "reader-pager", { detail.chapter.pages[it * unit].id }, enabled = zoomedPages.isEmpty()) { group ->
+            val visible = pager.isReaderPageVisible(group)
             Row(Modifier.fillMaxSize()) {
                 spreadIndices(group, count, spread, position.mode == ReadingMode.RTL).forEach { index ->
                     val page = detail.chapter.pages[index]
-                    ReaderImage(model, page, 0, page.height, width / unit, true,
+                    ReaderImage(model, page, 0, page.height, pagedImageWidth(width, index, count, spread), true,
                         Modifier.weight(1f).fillMaxHeight(), options.doubleTap,
-                        group == pager.settledPage && !pager.isScrollInProgress) { zoomedPages = if (it) zoomedPages + index else zoomedPages - index }
+                        group == pager.settledPage && !pager.isScrollInProgress, requestAllowed = visible,
+                        spreadWidth = width) { zoomedPages = if (it) zoomedPages + index else zoomedPages - index }
                 }
             }
         }
@@ -327,18 +316,12 @@ private fun StripReader(detail: MangaDetail, position: ReaderPosition, model: Lo
     // Pixel offsets from SavedState are invalid after a width change. Rebuild from the
     // ViewModel's stable page + relative image anchor for rotation and font changes.
     val list = remember(width) { LazyListState(initialIndex, initialOffset) }
-    LaunchedEffect(list, width) {
-        snapshotFlow { list.firstVisibleItemIndex to list.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
-            .distinctUntilChanged().collectLatest { (first, last) ->
-                val neighbors = ((first - 2).coerceAtLeast(0) until first).reversed().toList() +
-                    ((last ?: first) + 1..minOf((last ?: first) + 2, tiles.lastIndex)).toList()
-                for (index in neighbors) {
-                    val tile = tiles.getOrNull(index) ?: continue
-                    try { model.image(tile.page, tile.top, tile.bottom, width, false) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: IOException) { }
-                }
-            }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val visibility by model.session.state.collectAsState()
+    PreloadStripWindow(list, tiles, width, lifecycle.isAtLeast(Lifecycle.State.STARTED) && visibility.foreground,
+        keyOf = { it.key }, pageIndex = { it.pageIndex },
+        heightOf = { displayedTileHeight(width, it.page.width, it.bottom - it.top) }) { tile, previewOnly ->
+        withContext(ContentPriorityContext(ContentPriority.NEIGHBOR)) { model.warmTile(tile, width, previewOnly) }
     }
     // External page commands use fraction zero. Scroll observations keep fractional anchors.
     LaunchedEffect(position.page, position.fraction == 0f) {
@@ -376,25 +359,36 @@ private fun StripReader(detail: MangaDetail, position: ReaderPosition, model: Lo
 
 @Composable
 private fun ReaderImage(model: LocalReaderViewModel, page: PageResource, top: Int, bottom: Int, width: Int, whole: Boolean, modifier: Modifier,
-    doubleTap: Boolean = false, selected: Boolean = true, zoomChanged: (Boolean) -> Unit = {}) {
-    var bitmap by remember(page.id, top, bottom, width) { mutableStateOf(model.cached(page, top, bottom, width, whole)) }
-    var decoded by remember(page.id, top, bottom, width) { mutableStateOf(bitmap != null) }
+    doubleTap: Boolean = false, selected: Boolean = true, requestAllowed: Boolean = true, spreadWidth: Int? = null,
+    zoomChanged: (Boolean) -> Unit = {}) {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val visibility by model.session.state.collectAsState()
+    val active = lifecycle.isAtLeast(Lifecycle.State.STARTED) && visibility.foreground
+    val epoch = visibility.visibilityEpoch
+    var bitmap by remember(page.id, top, bottom, width, active, epoch) { mutableStateOf(if (active) model.cached(page, top, bottom, width, whole) else null) }
+    var preview by remember(page.id, top, bottom, width, active, epoch) {
+        mutableStateOf(if (active && bitmap == null) model.cachedPreview(page, top, bottom, width, whole, spreadWidth) else null)
+    }
     var error by remember(page.id, top) { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(page, top, bottom, width, attempt) {
+    LaunchedEffect(page, top, bottom, width, attempt, active, epoch, requestAllowed) {
         error = null
-        try {
-            if (bitmap == null && !whole) bitmap = try { model.preview(page, top, bottom, width, whole) } catch (_: IOException) { null }
-            bitmap = model.image(page, top, bottom, width, whole)
-            decoded = true
+        if (!active || !requestAllowed || bitmap != null) return@LaunchedEffect
+        if (preview == null) launch {
+            val cached = try { model.preview(page, top, bottom, width, whole) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            if (bitmap == null) preview = cached
         }
+        try { bitmap = model.image(page, top, bottom, width, whole); preview = null }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (e: IOException) { error = e.message ?: "图片加载失败"; bitmap = null; decoded = false }
+        catch (e: IOException) { error = e.message ?: "图片加载失败" }
     }
     // Compose may retain the previous draw frame. Drop references instead of recycling a displayed bitmap.
-    ReadingImageVisibility(selected && decoded && bitmap != null)
+    ReadingImageVisibility(selected && active && bitmap != null)
     Box(modifier.clipToBounds().testTag("reader-image-${page.ordinal}-$top"), contentAlignment = Alignment.Center) {
-        bitmap?.let { image ->
+        val image = bitmap ?: preview
+        if (image != null) {
             @Composable fun Pixels() {
                 Image(image.asImageBitmap(), "第 ${page.ordinal} 页${if (whole) "" else "，分段 ${top + 1} 至 $bottom"}",
                     contentScale = if (whole) ContentScale.Fit else ContentScale.FillBounds,
@@ -402,9 +396,10 @@ private fun ReaderImage(model: LocalReaderViewModel, page: PageResource, top: In
             }
             if (whole) ReaderZoomBox(page.id, doubleTap, Modifier.fillMaxSize(), selected, image.width, image.height,
                 changed = zoomChanged) { Pixels() } else Pixels()
-        } ?: if (error == null) CircularProgressIndicator() else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            RequestFeedback(error!!, color = Color.White, modifier = Modifier.testTag("reader-image-error"))
+        } else if (error == null) CircularProgressIndicator()
+        if (error != null) Surface(color = MaterialTheme.colorScheme.surface) { Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            RequestFeedback(error!!, modifier = Modifier.testTag("reader-image-error"))
             ReferenceButton(onClick = { attempt++ }) { Text("重试图片") }
-        }
+        } }
     }
 }

@@ -189,11 +189,17 @@ internal class EhClient(private val session: WorldSession, val account: EhAccoun
         } else emptyList()
         val table = doc.selectFirst(".itg")
         if (table == null && !doc.text().contains("No hits found", true)) throw IOException("列表未返回可识别结果，请重试或检查服务访问状态")
-        val rows = table?.select("a[href]")?.mapNotNull { link ->
-            val id = gallery(link.absUrl("href")) ?: return@mapNotNull null
+        val titles = linkedMapOf<String, String>()
+        val covers = mutableMapOf<String, String>()
+        for (link in table?.select("a[href]").orEmpty()) {
+            val id = gallery(link.absUrl("href")) ?: continue
             val title = link.selectFirst(".glink")?.text() ?: link.ownText()
-            title.takeIf(String::isNotBlank)?.let { EhBook(id, it) }
-        }?.distinctBy { it.id }.orEmpty()
+            if (title.isNotBlank()) titles.putIfAbsent(id, title)
+            val image = link.selectFirst("img[data-src], img[src]") ?: link.closest("tr")?.selectFirst(".glthumb img")
+            image?.let { it.absUrl("data-src").ifBlank { it.absUrl("src") } }
+                ?.takeIf { it.startsWith("https://") }?.let { covers.putIfAbsent(id, it) }
+        }
+        val rows = titles.map { (id, title) -> EhBook(id, title, covers[id].orEmpty()) }
         if (rows.isEmpty() && table?.select("a[href*=/g/]")?.isNotEmpty() == true) throw IOException("作品标题解析失败，未导入任何记录")
         fun link(selector: String) = doc.selectFirst(selector)?.takeIf { it.hasAttr("href") && it.attr("href").isNotBlank() }?.absUrl("href")?.let { cursor(it, favorites) }
         return EhBatch(rows, link("#unext") ?: link(".ptt tr:first-child td:last-child a[href]"),

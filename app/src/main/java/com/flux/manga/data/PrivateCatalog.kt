@@ -52,14 +52,9 @@ internal class PrivateCatalog(private val app: Context, private val session: Wor
                         "category" -> client.catalog(query, number)
                         else -> client.search(query, number)
                     }
-                    var cacheFailed = false
-                    for (book in batch.items) {
-                        if (!rememberPicaCover(data, session, account.source, book)) { cacheFailed = true; break }
-                    }
                     SourceCardPage(batch.items.map { card(account.source, it.id, it.title, it.author).copy(
-                        updatedAt = it.updatedAt.takeIf(String::isNotBlank),
-                        sourceTags = (it.tags + it.categories).takeIf { _ -> it.tagsKnown }) }, next(batch.next),
-                        notice = if (cacheFailed) "作品已加载，部分封面地址未能缓存" else null)
+                        updatedAt = it.updatedAt.takeIf(String::isNotBlank), coverUrl = it.cover.takeIf(String::isNotBlank),
+                        sourceTags = (it.tags + it.categories).takeIf { _ -> it.tagsKnown }) }, next(batch.next))
                 }
             }
             else -> {
@@ -69,7 +64,7 @@ internal class PrivateCatalog(private val app: Context, private val session: Wor
                 EhClient(session, config.account, this, site).use { client ->
                     val cursor = (page as? SourcePageRequest.Cursor)?.token
                     val batch = client.browse(false, query, "all", cursor)
-                    SourceCardPage(batch.books.map { card(site.source(config.account), it.id, it.title) },
+                    SourceCardPage(batch.books.map { card(site.source(config.account), it.id, it.title).copy(coverUrl = it.cover.takeIf(String::isNotBlank)) },
                         batch.next?.let { SourceContinuation.Next(SourcePageRequest.Cursor(it)) } ?: SourceContinuation.End)
                 }
             }
@@ -115,7 +110,7 @@ internal class PrivateCatalog(private val app: Context, private val session: Wor
         }
         ensureActive(); active(); result
     }
-    suspend fun cover(source: String, id: String): Bitmap = ContentRequests.run(source, ContentPriority.COVER) { coroutineScope {
+    suspend fun cover(source: String, id: String, coverUrl: String? = null): Bitmap = ContentRequests.run(source, ContentPriority.COVER) { coroutineScope {
         active()
         when {
             isJmSource(source) -> {
@@ -125,13 +120,13 @@ internal class PrivateCatalog(private val app: Context, private val session: Wor
             }
             isPicaSource(source) -> {
                 val account = PicaStore(app, session).account()?.takeIf { it.source == source } ?: throw IOException("请登录原账号")
-                PicaClient(session, account, this, session.picaAccount(app)).use { picaCover(data, session, it, id) }
+                PicaClient(session, account, this, session.picaAccount(app)).use { picaCover(data, session, it, id, coverUrl = coverUrl) }
             }
             else -> {
                 val site = GallerySite.forSource(source)
                 val config = EhStore(app, session, site).settings()
                 if (source != EH_SOURCE && source != site.source(config.account)) throw IOException("请登录原账号")
-                EhClient(session, if (source == EH_SOURCE) null else config.account, this, site).use { ehCover(data, session, it, id) }
+                EhClient(session, if (source == EH_SOURCE) null else config.account, this, site).use { ehCover(data, session, it, id, coverUrl = coverUrl) }
             }
         }
     } }

@@ -133,9 +133,12 @@ internal class ShelfViewModel(app: Application, val session: WorldSession,
             try { localRows = local.cards(identity.world).map { it.shelfBook() } }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { errors += "本地书库读取失败，请重试。" }
+            if (active() && state.value.books.isEmpty() && localRows.isNotEmpty())
+                mutable.value = state.value.copy(books = localRows)
             try { onlineRows = online.shelf().map { it.shelfBook() } }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { errors += "在线书库读取失败，请重试。" }
+            if (active()) mutable.value = state.value.copy(books = withShelfDownloads(localRows + onlineRows, downloadRows))
             try { downloadRows=DownloadStore(WorldDataStore(getApplication()).accountImportDatabase()).list { active() } }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { errors += "下载状态读取失败，请重试。" }
@@ -278,7 +281,7 @@ internal class ShelfViewModel(app: Application, val session: WorldSession,
     fun prepareInformation(book: ShelfBook, refreshMetadata: Boolean = false) {
         if (!active() || state.value.informationBusy || !book.online || !book.available || (!refreshMetadata && book.information?.needsMetadataRefresh(book.key.sourceId) == false) ||
             informationWork[book.stableKey]?.isActive == true) return
-        informationWork[book.stableKey] = viewModelScope.launch {
+        informationWork[book.stableKey] = viewModelScope.launch(ContentPriorityContext(if (refreshMetadata) ContentPriority.DETAIL else ContentPriority.REFRESH)) {
             try {
                 val result = informationLoader.load(book.key.sourceId, book.key.mangaId, refreshMetadata = refreshMetadata,
                     loadCover = false, loadChapters = false)
@@ -298,9 +301,12 @@ internal class ShelfViewModel(app: Application, val session: WorldSession,
     fun cachedCover(book: ShelfBook): Bitmap? =
         if (active()) session.pageCovers().peek(book.key.sourceId, book.key.mangaId) else null
 
+    suspend fun warmCover(book: ShelfBook) {
+        if (!isEhSource(book.key.sourceId) && !isExSource(book.key.sourceId)) cover(book)
+    }
+
     suspend fun cover(book: ShelfBook): Bitmap? {
         if (!active()) return null
-        prepareInformation(book)
         if (book.online) {
             // Stored covers remain readable when their original source is temporarily unavailable.
             if (!book.available) return session.pageCovers().getOrNull(book.key.sourceId, book.key.mangaId) {

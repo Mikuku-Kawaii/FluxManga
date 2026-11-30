@@ -7,6 +7,8 @@ import com.flux.manga.session.WorldSession
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal data class DetailSnapshot<T>(val value: T, val recent: Boolean)
+
 /** Only remote metadata lives here. Favorites, progress and chapter read marks always come from Room. */
 internal class DetailPageCache(private val context: Context, private val session: WorldSession, private val source: String, private val id: String) {
     private val identity = session.identity.value
@@ -16,8 +18,11 @@ internal class DetailPageCache(private val context: Context, private val session
     private val slots = mutableMapOf<String, CatalogPageCache>()
     private fun cache(slot: String) = slots.getOrPut(slot) { CatalogPageCache(context, session, prefix + slot, identity, includeBlacklist = false, source = source) }
     suspend fun read(slot: String = "book") = cache(slot).read()
-    suspend fun <T> decode(slot: String = "book", parse: (JSONObject) -> T): T? =
-        read(slot)?.let { json -> readDisplayCache { parse(json) } }
+    suspend fun <T> decode(slot: String = "book", parse: (JSONObject) -> T): DetailSnapshot<T>? =
+        read(slot)?.let { json -> readDisplayCache {
+            val age = System.currentTimeMillis() - json.optLong("fetchedAt")
+            DetailSnapshot(parse(json), age in 0L until FEED_FRESHNESS_MS)
+        } }
     /** Resolve the saved chapter ID using only this book's existing directory snapshots. */
     suspend fun resumeChapterName(chapterId: String, groups: Map<String, List<String>>): String? {
         if (isEhSource(source) || isExSource(source)) return null
@@ -50,9 +55,7 @@ internal class DetailPageCache(private val context: Context, private val session
     }
 
     suspend fun write(value: JSONObject, slot: String = "book") {
-        // No disk rewrite when only the current request/session generation changed.
-        val target = cache(slot)
-        if (target.read()?.toString() != value.toString()) target.write(value)
+        cache(slot).write(value.put("fetchedAt", System.currentTimeMillis()))
         value.optJSONArray("chapters")?.takeIf { value.optJSONObject("next") == null }?.let { chapters ->
             val rows = List(chapters.length()) { chapters.getJSONObject(it) }
             val ordered = if (rows.all { it.has("ordinal") }) rows.sortedBy { it.getLong("ordinal") }
