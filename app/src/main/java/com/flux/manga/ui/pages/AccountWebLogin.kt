@@ -805,9 +805,9 @@ internal fun AccountWebLogin(site: AccountWebSite, close: () -> Unit,
                     }), enabled = !busy) { Text("重新打开登录") }
                     if (loginUrls.isNotEmpty()) Box {
                         TextButton({ chooseLoginUrl = true }, enabled = view != null && !busy) { Text("切换网页登录线路") }
-                        DropdownMenu(chooseLoginUrl, { chooseLoginUrl = false }) {
+                        PageMenu(chooseLoginUrl, { chooseLoginUrl = false }) {
                             loginUrls.forEach { target ->
-                                DropdownMenuItem(text = { Text(requireNotNull(Uri.parse(target).host)) }, onClick = {
+                                PageMenuItem(text = { Text(requireNotNull(Uri.parse(target).host)) }, onClick = {
                                     chooseLoginUrl = false
                                     if (site.accepts(target)) {
                                         connection?.cancel(); pageVersion++; ready = false; error = null

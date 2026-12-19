@@ -187,8 +187,8 @@ internal fun PortableBackupPage(session: WorldSession, back: () -> Unit) {
     LaunchedEffect(visibility.foreground) { if (!visibility.foreground) confirm = false }
     LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = SettingsPagePadding, verticalArrangement = SettingsSectionSpacing) {
         item { SettingsHeading("加密备份与恢复", if (model.world == PrototypeWorld.SFW) "仅表世界" else "仅里世界", leave) }
-        item { SettingsPanel {
-            Text("书库与阅读记录", style = MaterialTheme.typography.titleMedium)
+        item { SettingsSummary {
+            Text("书库与阅读记录", style = MaterialTheme.typography.titleLarge)
             Text("备份当前空间，恢复时保留已有记录。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             SettingsDisclosure("范围与恢复码") {
                 Text("包含书目、书签、进度、分组、历史、统计及本地 CBZ，重复漫画自动合并。")

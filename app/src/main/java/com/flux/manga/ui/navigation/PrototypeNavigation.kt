@@ -49,6 +49,8 @@ data class AuthorSearch(val world: PrototypeWorld, val name: String, val local: 
 enum class DiscoverySection(val title: String) { RECOMMENDATIONS("图源推荐"), UPDATES("最近更新"), VISITS("最近观看") }
 @Serializable
 data class DiscoveryList(val section: DiscoverySection) : NavKey
+@Serializable
+data class RankingList(val period: com.flux.manga.data.RankingPeriod = com.flux.manga.data.RankingPeriod.DAY) : NavKey
 
 @Serializable
 enum class ShelfSection { ALL, HISTORY }
@@ -289,6 +291,9 @@ class PrototypeNavigation(
         if (route.name.isNotEmpty() && currentStack.last() != route) currentStack.add(route)
     }
     fun openDiscovery(section: DiscoverySection) { if (currentStack.last() != DiscoveryList(section)) currentStack.add(DiscoveryList(section)) }
+    fun openRankings(period: com.flux.manga.data.RankingPeriod = com.flux.manga.data.RankingPeriod.DAY) {
+        if (currentStack.last() != RankingList(period)) currentStack.add(RankingList(period))
+    }
     fun openPublicCatalog(sourceId: String) {
         if (world == PrototypeWorld.SFW && com.flux.manga.data.isPublicWebSource(sourceId) && currentStack.last() != PublicWebBrowse(sourceId))
             currentStack.add(PublicWebBrowse(sourceId))
@@ -508,7 +513,7 @@ internal fun restoreNavigation(selectedName: String, slots: List<List<NavKey>>,
         if (routes.drop(1).any {
             !supportedChild(it) || (it is OnlineSearchResults && (it.world != world || it.query.isBlank())) || (it is AuthorSearch && it.world != world) || (world == PrototypeWorld.SFW && isPrivateSourceRoute(it)) || (it is UnifiedTagResults && it.world != world) || (it is SourceTagResults && it.world != world) || (it is MangaDetail && it.world != world) || (it is MangaReader && it.world != world) ||
                 (world == PrototypeWorld.NSFW && !isPrivateSourceRoute(it) && it !is MangaDetail && it !is MangaReader &&
-                    it !is AuthorSearch && it !is OnlineSearchResults && it != Search && it != OnlineSearch && it != OnlineSources && it != DownloadQueue && it != AppSettings && it != LibrarySettings && it != PrivacyMaintenanceSettings && it != DataProtection && it != PrivacySettings && it != AppearanceSettings && it != StartupSettings && it != AboutSettings && it != OpenSourceLicenses && it !is LicenseEntryRoute && it !is LicenseDocumentRoute && it != AppUpdates && it != ReadingSettings && it != ReadingStatisticsRoute && it != RecordExportRoute && it != PortableBackupRoute && it != DownloadStorageSettings && it != SpaceStorageSettings && it !is LibraryGroups && it != FfiProbe && it != GlassLab && it !is ShelfList && it !is TagResults && it !is DiscoveryList && it !is UnifiedTagResults)
+                    it !is AuthorSearch && it !is OnlineSearchResults && it != Search && it != OnlineSearch && it != OnlineSources && it != DownloadQueue && it != AppSettings && it != LibrarySettings && it != PrivacyMaintenanceSettings && it != DataProtection && it != PrivacySettings && it != AppearanceSettings && it != StartupSettings && it != AboutSettings && it != OpenSourceLicenses && it !is LicenseEntryRoute && it !is LicenseDocumentRoute && it != AppUpdates && it != ReadingSettings && it != ReadingStatisticsRoute && it != RecordExportRoute && it != PortableBackupRoute && it != DownloadStorageSettings && it != SpaceStorageSettings && it !is LibraryGroups && it != FfiProbe && it != GlassLab && it !is ShelfList && it !is TagResults && it !is DiscoveryList && it !is RankingList && it !is UnifiedTagResults)
         }) return null
         return listOf(TabRoot(tab)) + routes.drop(1).map {
             when (it) {
@@ -554,7 +559,7 @@ private fun supportedChild(route: NavKey) = when (route) {
     PicaSettingsRoute, is PicaBrowseRoute, is PicaBookRoute, is PicaReaderRoute -> true
     JmSettingsRoute, is JmBrowseRoute, is JmBookRoute, is JmReaderRoute -> true
     Search, OnlineSearch, CopyMangaBrowse, AppSettings, LibrarySettings, PrivacyMaintenanceSettings, DataProtection, PrivacySettings, AppearanceSettings, StartupSettings, AboutSettings, OpenSourceLicenses, AppUpdates, ReadingSettings, ReadingStatisticsRoute, RecordExportRoute, PortableBackupRoute, DownloadStorageSettings, SpaceStorageSettings, FfiProbe, GlassLab, LocalLibrary, OnlineLibrary, OnlineSources, KomgaConfiguration, KomgaAccountImport, BaoziAccountSettings, CopyAccountSettings, DownloadQueue -> true
-    is PublicWebBrowse, is LicenseEntryRoute, is LicenseDocumentRoute, is LibraryGroups, is DownloadedBook, is DownloadedReader, is DownloadChapters, is BaoziReaderRoute, is BaoziBookRoute, is CopyMangaBook, is CopyMangaReader, is DiscoveryList, is UnifiedTagResults, is SourceTagResults, is TagResults, is ShelfList, is LocalBookDetail, is LocalBookReader, is KomgaBrowse, is KomgaBook, is KomgaReader,
+    is PublicWebBrowse, is LicenseEntryRoute, is LicenseDocumentRoute, is LibraryGroups, is DownloadedBook, is DownloadedReader, is DownloadChapters, is BaoziReaderRoute, is BaoziBookRoute, is CopyMangaBook, is CopyMangaReader, is DiscoveryList, is RankingList, is UnifiedTagResults, is SourceTagResults, is TagResults, is ShelfList, is LocalBookDetail, is LocalBookReader, is KomgaBrowse, is KomgaBook, is KomgaReader,
     is MangaDetail, is MangaReader -> true
     else -> false
 }

@@ -91,6 +91,8 @@ internal class WorldCopyMangaClient(private val session: WorldSession, sourceId:
     suspend fun themes(): List<CopyTheme> = request { source.themes(context) }
     suspend fun themed(theme: String, page: SourcePageRequest): SourceCardPage = request { mapper.cards(source.themed(context, theme, page)) }
     suspend fun recommendations(page: SourcePageRequest): SourceCardPage = request { mapper.cards(source.recommendations(context, page)) }
+    suspend fun ranks(period: RankingPeriod, page: SourcePageRequest): SourceCardPage =
+        request { mapper.cards(source.ranks(context, period.copyDateType, page)) }
     suspend fun updates(page: SourcePageRequest): SourceCardPage = request { mapper.cards(source.updates(context, page)) }
     suspend fun search(query: String, page: SourcePageRequest): SourceCardPage = request {
         mapper.cards(source.search(context, authorSearchName(query)?.let { "author:$it" } ?: query, page))

@@ -3,6 +3,7 @@ package com.flux.manga.ui.navigation
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -110,7 +111,7 @@ internal fun NavigationPrototype(navigation: PrototypeNavigation, coreStatus: St
     val showDock = navigation.isPrimaryRoot && !imeVisible
     val minimumDockHeight = liquidDockHeight()
     var dockHeight by remember(density.density, density.fontScale) { mutableStateOf(minimumDockHeight) }
-    val bottomClearance = if (showDock) dockHeight + 28.dp else 12.dp
+    val bottomClearance = if (showDock) dockHeight + 24.dp else 12.dp
     val palette = if (navigation.world == PrototypeWorld.SFW) GlassTokens.Light else GlassTokens.Dark
     var settingsOpen by remember { mutableStateOf(false) }
     var swipingTab by remember(identity) { mutableStateOf<MainTab?>(null) }
@@ -133,7 +134,7 @@ internal fun NavigationPrototype(navigation: PrototypeNavigation, coreStatus: St
             offline = { book -> go { navigation.openDownloadedBook(book.key.sourceId,book.key.mangaId) } }, downloads = navigation::openDownloads,
             settings = { go(navigation::openSettings) }, samples = { changeSamplePages(true); if (section != null || searchMode) navigation.back() },
             probe = navigation::openFfiProbe, glass = navigation::openGlassLab, failSwitch = { switchWorld(true, null) },
-            list = { go { navigation.openShelf(it) } }, reportScroll = { scrolls[scrollOwner] = it },
+            list = { go { navigation.openShelf(it) } }, groups = { go { navigation.openLibraryGroups() } }, reportScroll = { scrolls[scrollOwner] = it },
             section = section, back = { if (imeVisible) { keyboard?.hide(); focus.clearFocus() } else navigation.back() },
             switchError = sessionState.error, searchMode = searchMode, storage = navigation::openSpaceStorage,
             statistics = navigation::openReadingStatistics, exportRecords = navigation::openRecordExport, initialAuthor = initialAuthor)
@@ -147,6 +148,7 @@ internal fun NavigationPrototype(navigation: PrototypeNavigation, coreStatus: St
                     navigation::openOnlineSearch, navigation::openSources,
                     navigation::openSettings, sessionState.error,
                     section = navigation::openDiscovery, openBook = navigation::openKomgaBook, openTag = navigation::openSourceTag, openTags = navigation::openUnifiedTag,
+                    openRankings = navigation::openRankings,
                     visit = { if (it.kind == "local") navigation.openLocalBook(it.mangaId) else navigation.openKomgaBook(it.sourceId, it.mangaId) }) { reportList(root.tab, it) }
             } else if (!samplePages) {
                 com.flux.manga.ui.pages.SourceDiscoveryPage(session, false, bottomClearance,
@@ -174,6 +176,9 @@ internal fun NavigationPrototype(navigation: PrototypeNavigation, coreStatus: St
             if (route.section == DiscoverySection.VISITS) com.flux.manga.ui.pages.VisitsPage(session, navigation::back,
                 { if (it.kind == "local") navigation.openLocalBook(it.mangaId) else navigation.openKomgaBook(it.sourceId, it.mangaId) }, navigation::openSources)
             else com.flux.manga.ui.pages.DiscoverySectionPage(session, route.section, navigation::back, navigation::openSources, navigation::openKomgaBook)
+        }
+        entry<RankingList> { route ->
+            com.flux.manga.ui.pages.MixedRankingPage(session, route.period, navigation::back, navigation::openSources, navigation::openKomgaBook)
         }
         entry<BaoziBookRoute> { route ->
             com.flux.manga.ui.pages.VisitedPage(session, "online", route.sourceId, route.mangaId) {
@@ -259,7 +264,7 @@ internal fun NavigationPrototype(navigation: PrototypeNavigation, coreStatus: St
             com.flux.manga.ui.pages.AppearanceSettingsPage(effects, changeEffects, navigation::back, enhancementFailure)
         }
         entry<StartupSettings> { com.flux.manga.ui.pages.StartupSettingsPage(navigation::back) }
-        entry<LibraryGroups> { androidx.compose.runtime.LaunchedEffect(Unit) { navigation.back() } }
+        entry<LibraryGroups> { route -> com.flux.manga.ui.pages.LibraryGroupsPage(session, route.bookKey, navigation::back) }
         entry<DownloadStorageSettings> { com.flux.manga.ui.pages.DownloadStorageSettingsPage(navigation::back, navigation::openDownloads, navigation::openSpaceStorage) }
         entry<SpaceStorageSettings> { com.flux.manga.ui.pages.SpaceStoragePage(session, navigation::back, navigation::openDownloads) }
         entry<ReadingSettings> { com.flux.manga.ui.pages.ReadingSettingsPage(session, navigation::back) }
@@ -364,7 +369,7 @@ internal fun NavigationPrototype(navigation: PrototypeNavigation, coreStatus: St
         motionEnabled = !effects.reduceMotion && !effects.lowEffects && android.animation.ValueAnimator.areAnimatorsEnabled()) {
     Scaffold(
         // Routes own their backgrounds: a reader push must not recolor the outgoing detail.
-        containerColor = palette.background,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             if (isRoot && samplePages) Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .semantics { isTraversalGroup = true; traversalIndex = 0f }) {
@@ -441,7 +446,7 @@ internal fun NavigationPrototype(navigation: PrototypeNavigation, coreStatus: St
                     longPressToEnter = privacy?.longPress == true, switchEnabled = privacy?.busy != true,
                     onSwitchAt = { switchWorld(false, it) },
                     modifier = Modifier.align(Alignment.BottomCenter)
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(bottom = 12.dp),
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(bottom = 10.dp),
                     effects = if (sessionState.foreground && lifecycle.isAtLeast(Lifecycle.State.RESUMED)) effects else effects.copy(lowEffects = true),
                     enhancementFailure = enhancementFailure, onEnhancementFailure = onEnhancementFailure,
                     source = backgroundGraphicsLayer, filtered = filtered, filteredOrigin = origin, host = host,

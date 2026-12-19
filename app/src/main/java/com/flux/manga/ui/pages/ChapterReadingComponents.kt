@@ -62,11 +62,11 @@ internal fun rememberChapterReadings(session: WorldSession, source: String, mang
 
 @Composable
 internal fun ChapterReadingStatus(state: ChapterReadingState, refresh: () -> Unit) {
-    if (state.busy) Text("正在核对章节记录…", style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-    state.error?.let {
-        RequestFeedback(it, busy = state.busy, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        TextButton(onClick = feedbackAttempt(refresh), enabled = !state.busy) { Text("重新读取章节记录") }
+    ToastEffect(state.error, NoticeTone.ERROR, busy = state.busy, actionLabel = "重试", onAction = refresh)
+    when {
+        state.busy -> Text("正在核对章节记录…", style = MaterialTheme.typography.bodySmall,
+            color = ReadingSurfaceStyle.muted, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        state.error != null -> TextButton(onClick = feedbackAttempt(refresh)) { Text("重新读取章节记录") }
     }
 }
 
@@ -101,6 +101,7 @@ internal fun RecordedDetailCatalog(session: WorldSession, source: String, manga:
     var selectedChapter by rememberSaveable(source, manga) { mutableStateOf<String?>(null) }
     DetailCatalog(entries, lastId, open, busy = busy, hasMore = hasMore, more = more,
         appendError = appendError, enabled = enabled, totalCount = totalCount, showSingle = showSingle,
+        identity = "$source:$manga",
         completed = state.records.filterValues { it.completed }.keys,
         readingLabels = state.records.mapNotNull { (id, record) -> record.ordinal?.let { id to "第 $it 页" } }.toMap(),
         recordStatus = { ChapterReadingStatus(state, model::refresh) },

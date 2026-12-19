@@ -421,6 +421,24 @@ impl CopyMangaSource {
             .find(|(key, _)| key == id)
             .map(|(_, value)| value.clone()))
     }
+    async fn comic_entry_page(
+        &self,
+        context: SourceContext,
+        path: String,
+        expected: u32,
+    ) -> Result<SourceSearchPage, SourceError> {
+        let page: Page<ComicEntry> = parse(self.http.get(context.clone(), path).await?)?;
+        self.page(
+            context,
+            Page {
+                total: page.total,
+                limit: page.limit,
+                offset: page.offset,
+                list: page.list.into_iter().map(|r| r.comic).collect(),
+            },
+            expected,
+        )
+    }
     fn page(
         &self,
         context: SourceContext,
@@ -494,24 +512,30 @@ impl CopyMangaSource {
     ) -> Result<SourceSearchPage, SourceError> {
         self.check(&context)?;
         let expected = offset(page)?;
-        let page: Page<ComicEntry> = parse(
-            self.http
-                .get(
-                    context.clone(),
-                    format!("api/v3/recs?pos=3200102&limit={LIMIT}&offset={expected}&platform={}", self.platform()),
-                )
-                .await?,
-        )?;
-        self.page(
+        self.comic_entry_page(
             context,
-            Page {
-                total: page.total,
-                limit: page.limit,
-                offset: page.offset,
-                list: page.list.into_iter().map(|r| r.comic).collect(),
-            },
+            format!("api/v3/recs?pos=3200102&limit={LIMIT}&offset={expected}&platform={}", self.platform()),
             expected,
         )
+        .await
+    }
+    pub async fn ranks(
+        &self,
+        context: SourceContext,
+        date_type: String,
+        page: SourcePageRequest,
+    ) -> Result<SourceSearchPage, SourceError> {
+        self.check(&context)?;
+        if !matches!(date_type.as_str(), "day" | "week" | "month" | "total") {
+            return Err(SourceError::InvalidRequest);
+        }
+        let expected = offset(page)?;
+        self.comic_entry_page(
+            context,
+            format!("api/v3/ranks?date_type={date_type}&type=1&limit={LIMIT}&offset={expected}&platform={}", self.platform()),
+            expected,
+        )
+        .await
     }
     pub async fn updates(&self, context: SourceContext, page: SourcePageRequest) -> Result<SourceSearchPage, SourceError> {
         self.updates_catalog(context, page, false).await

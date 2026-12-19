@@ -61,9 +61,11 @@ fun GlassBackdropHost(
         onDispose { if (enabled) activeGlassHosts-- }
     }
     val backgroundGraphicsLayer = key(sourceKey, enabled) { if (enabled) rememberGraphicsLayer() else null }
-    val filtered = key(sourceKey, enabled, blur, saturation) { if (enabled && (blur || saturation)) rememberGraphicsLayer() else null }
+    val filtered = key(sourceKey, enabled, blur, saturation, frostedLens) {
+        if (enabled && (blur || saturation)) rememberGraphicsLayer() else null
+    }
     val radius = with(LocalDensity.current) {
-        (if (frostedLens) 4f else GlassTokens.BlurRadiusDp).dp.toPx()
+        (if (frostedLens) GlassTokens.FrostedBlurRadiusDp else GlassTokens.BlurRadiusDp).dp.toPx()
     }
     val padding = ceil((if (blur) radius * 3 else 0f) + with(LocalDensity.current) {
         (GlassTokens.MaterialPaddingDp + GlassTokens.RefractionAmountDp).dp.toPx()
@@ -75,7 +77,7 @@ fun GlassBackdropHost(
             val filter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply {
                 setSaturation(if (frostedLens) GlassTokens.FrostedSaturation else GlassTokens.Saturation)
                 postConcat(android.graphics.ColorMatrix().apply {
-                    val brightness = if (frostedLens) 1f else GlassTokens.Brightness
+                    val brightness = if (frostedLens) GlassTokens.FrostedBrightness else GlassTokens.Brightness
                     setScale(brightness, brightness, brightness, 1f)
                 })
             })

@@ -167,13 +167,14 @@ internal fun DownloadQueuePage(session: WorldSession, back: () -> Unit, catalog:
     val policy by network.policy.collectAsStateWithLifecycle()
 
     LazyColumn(Modifier.fillMaxSize().imePadding().testTag("download-queue"),contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        item { SettingsHeading("下载队列", "", back, actions = {
+        item { SettingsHeading("下载管理", "", back, actions = {
             IconButton(onClick = { showPolicy = true }, modifier = Modifier.semantics { contentDescription = "下载网络设置" }) {
                 ReferenceIcon(ReferenceSymbol.OPTIONS)
             }
         }) }
         item {
-            Text(policy.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (state.loaded) DownloadSummary(state.jobs, policy.label)
+            else Text(policy.label, style = MaterialTheme.typography.bodySmall, color = ReadingSurfaceStyle.muted)
             state.networkMessage?.let { Text(it,Modifier.semantics { liveRegion=LiveRegionMode.Polite }) }
         }
         item {
@@ -215,23 +216,21 @@ internal fun DownloadQueuePage(session: WorldSession, back: () -> Unit, catalog:
             Text("当前筛选没有下载任务；已有任务与选择仍保留。")
             TextButton(onClick={filter=DownloadQueueFilter.ALL;query=""}, enabled=!state.controlling) { Text("显示全部任务") }
         }
-        items(visibleJobs,key={it.id}) { job -> Column(Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(visibleJobs, key = { it.id }) { job -> DownloadCard(selected = selecting && job.id in selected) {
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp).then(if (selecting) Modifier.toggleable(job.id in selected,enabled=!state.controlling,role=Role.Checkbox,
                 onValueChange={selected=if(it) addDownloadSelection(selected, listOf(job.id)) else selected-job.id}) else Modifier),verticalAlignment=Alignment.CenterVertically) {
-                if (selecting) Checkbox(job.id in selected,null,enabled=!state.controlling)
-                Text(job.title,Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                if (selecting) SelectionMark(job.id in selected, enabled = !state.controlling)
+                Text(job.title,Modifier.weight(1f), style = ReadingSurfaceStyle.bookTitle, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 if (!selecting) ReferenceActionsButton("${job.title}，下载操作", { actionJobId = job.id })
             }
             DownloadTaskProgress(job)
             FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 if(job.status in listOf(DownloadStatus.PAUSED,DownloadStatus.FAILED)) TextButton(onClick={owner.resume(job.id)},enabled=state.loaded && !state.controlling) { Text("继续 / 重试") }
                 if(job.status in listOf(DownloadStatus.QUEUED,DownloadStatus.RUNNING)) TextButton(onClick={owner.stop(job.id)},enabled=state.loaded && !state.controlling) { Text("暂停") }
-                if(job.status==DownloadStatus.COMPLETE) TextButton(onClick={read(job.source,job.manga,job.chapter)},enabled=!state.controlling) {
+                if(job.status==DownloadStatus.COMPLETE) SettingsButton(onClick={read(job.source,job.manga,job.chapter)},enabled=!state.controlling) {
                     ReferenceIcon(ReferenceSymbol.PLAY); Spacer(Modifier.width(6.dp)); Text("离线阅读")
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         } }
     }
     if (showFilters) ReferenceSheet(onDismissRequest = { showFilters = false }, title = { Text("筛选下载任务") },

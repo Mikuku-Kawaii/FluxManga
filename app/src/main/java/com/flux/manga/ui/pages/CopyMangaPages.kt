@@ -1,14 +1,14 @@
 package com.flux.manga.ui.pages
 
-import androidx.compose.foundation.layout.*
 import android.app.Application
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
@@ -67,11 +67,35 @@ internal fun CopyMangaPage(session: WorldSession, back: () -> Unit, open: (Strin
         if (mangaId == null && previousQuery != model.submitted) scroll.scrollToItem(0)
         previousQuery = model.submitted
     }
+    if (mangaId == null && feed.cards.isNotEmpty()) {
+        if (feed.unsupported) ToastEffect("此来源不支持当前查询", NoticeTone.INFO, busy = feed.busy)
+        else ToastEffect(feed.error ?: feed.notice, if (feed.error != null) NoticeTone.ERROR else NoticeTone.INFO,
+            busy = feed.busy, actionLabel = "重试", onAction = model.feed::refresh)
+    }
+    ReadRefreshErrorToast(detail.detail != null, detail.busy, detail.error, model::refreshDetail)
+    if (detail.detail != null) {
+        if (detail.error == null) ToastEffect(detail.notice ?: detail.detail?.metadata?.partialNotice, NoticeTone.INFO, busy = detail.busy,
+            actionLabel = "重试", onAction = model::refreshDetail)
+        ToastEffect(chapters.error ?: chapters.notice, if (chapters.error != null) NoticeTone.ERROR else NoticeTone.INFO,
+            busy = chapters.busy, actionLabel = "重试", onAction = model.chapters::refresh)
+    }
     BookResultsLayout(enabled = mangaId == null) { columns ->
-        ReferenceRefreshColumn(refreshing = feed.busy || detail.busy, refresh = { if (mangaId == null) model.feed.refresh() else model.refreshDetail() }, refreshEnabled = true, modifier = Modifier.fillMaxSize().testTag(if (mangaId == null) "copy-feed" else "copy-detail"), state = scroll,
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ReferenceRefreshColumn(refreshing = feed.busy || detail.busy, refresh = {
+            if (mangaId == null) model.feed.refresh() else {
+                model.refreshDetail()
+                model.chapters.refresh()
+            }
+        }, refreshEnabled = !detail.saving,
+            modifier = Modifier.fillMaxSize().readingPageAmbientBackdrop().testTag(if (mangaId == null) "copy-feed" else "copy-detail"),
+            state = scroll, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(if (mangaId != null) 14.dp else 12.dp)) {
             item("heading") {
-                if (mangaId != null) DetailHeading(back, sourceName = discoverySourceName(sourceId)) else SourceBrowseHeading("拷贝漫画", back,
+                if (mangaId != null) DetailHeading(back, actions = {
+                    if (detail.detail != null && (detail.busy || chapters.busy)) TextButton(onClick = {
+                        if (detail.busy) model.cancelDetail()
+                        if (chapters.busy) model.chapters.cancel()
+                    }) { Text("取消请求") }
+                }) else SourceBrowseHeading("拷贝漫画", back,
                     "查看图源推荐", { changeQuery(""); model.recommendations() }, sources,
                     "搜索当前来源的作品，包含尚未入库的漫画。推荐列表按图源顺序展示，可从菜单返回推荐。刷新使用已提交的搜索词，修改输入后需再次搜索。阅读进度保存在本机。")
             }
@@ -87,9 +111,9 @@ internal fun CopyMangaPage(session: WorldSession, back: () -> Unit, open: (Strin
                 if (history != null) item("history") {
                     SearchHistoryPanel(history, sourceId, { changeQuery(it); model.query(it); history.submit(sourceId, it); model.search(); keyboard?.hide() }, sources)
                 }
-                if (feed.busy || feed.error != null || feed.notice != null || feed.unsupported || (feed.loaded && feed.cards.isEmpty())) item("state") {
+                if (feed.cards.isEmpty() && feed.attempted) item("state") {
                     SourceBrowseStatus(feed, model.feed::refresh, model.feed::cancel,
-                        if (model.submitted.isEmpty()) "图源暂无推荐" else "没有匹配作品，可修改搜索词")
+                        if (model.submitted.isEmpty()) "图源暂无推荐" else "没有匹配作品，可修改搜索词", columns)
                 }
                 bookGridItems(feed.cards, columns, { "${it.key.sourceId}:${it.key.mangaId}" }, warm = { model.covers.load(it.key.mangaId) }) { card ->
                     BookResultCard(card.title, { open(card.key.sourceId, card.key.mangaId) }, cover = {
@@ -102,13 +126,17 @@ internal fun CopyMangaPage(session: WorldSession, back: () -> Unit, open: (Strin
             } else {
                 if (!readContentLayout(detail.detail != null, detail.busy, detail.error ?: detail.notice.takeIf { detail.detail == null }, model::refreshDetail, detail = true, cancel = model::cancelDetail))
                     return@ReferenceRefreshColumn
-                item("state") { CopyRequestStatus(detail.busy, detail.detail != null, detail.error, detail.notice, model::refreshDetail, model::cancelDetail) }
                 detail.detail?.let { result ->
                     item("title") {
-                        DetailHero(result.manga.title, { CopyMangaCover(model.covers, result.manga.key.mangaId, fillWidth = true, coverRatio = ReadingSurfaceStyle.detailArtworkRatio) }, tags = {
-                            WorkTags(detail.themes?.map { it.name to it.pathWord }, compact = true, openInDialog = true) { id, name -> openTag(CopyMangaEndpoint.SOURCE_ID, id, name) }
-                        }) {
-                            WorkMetadata(result.metadata, "$sourceId:$mangaId", searchAuthor)
+                        DetailHero(result.manga.title, cover = {
+                            CopyMangaCover(model.covers, result.manga.key.mangaId, fillWidth = true, coverRatio = ReadingSurfaceStyle.detailArtworkRatio)
+                        }, sourceName = discoverySourceName(sourceId),
+                            updateLine = result.metadata.updatedAt?.takeIf(String::isNotBlank)?.let { updateDate(it, " 更新") }
+                                ?.takeUnless { it == "日期未提供" }
+                                ?: if (chapters.next !is SourceContinuation.Next) {
+                                    chapters.items.lastOrNull()?.title?.let { "最新 $it" }
+                                } else null) {
+                            WorkMetadata(result.metadata, "$sourceId:$mangaId", searchAuthor, showUpdatedAt = false)
                         }
                     }
                     item("actions") {
@@ -121,10 +149,12 @@ internal fun CopyMangaPage(session: WorldSession, back: () -> Unit, open: (Strin
                                 hasMoreChapters = chapters.next is SourceContinuation.Next || (chapters.total ?: 0L) > 1 ||
                                     detail.groups.orEmpty().any { (it.chapterCount?.toLong() ?: 0L) > (if (it.id == chapters.groupId) 1L else 0L) }) {
                                 index -> chapters.items[index].ordinal.toInt().takeIf { it > 0 } ?: (index + 1)
+                            }, tags = {
+                                WorkTags(detail.themes?.map { it.name to it.pathWord }) { id, name ->
+                                    openTag(CopyMangaEndpoint.SOURCE_ID, id, name)
+                                }
                             })
                     }
-                }
-                if (detail.detail != null) {
                     val groups = detail.groups
                     if (groups == null || groups.size != 1) item("groups") {
                         when {
@@ -132,7 +162,7 @@ internal fun CopyMangaPage(session: WorldSession, back: () -> Unit, open: (Strin
                             groups.isEmpty() -> Text("暂无章节分组")
                             groups.size > 1 -> LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(groups, key = { it.id }) { group ->
-                                    FilterChip(selected = chapters.groupId == group.id, onClick = { model.selectGroup(group.id) },
+                                    SettingsFilterChip(selected = chapters.groupId == group.id, onClick = { model.selectGroup(group.id) },
                                         modifier = Modifier.widthIn(max = 260.dp),
                                         label = { Text(group.chapterCount?.let { "${group.title} · $it 章" } ?: group.title) })
                                 }
@@ -141,36 +171,33 @@ internal fun CopyMangaPage(session: WorldSession, back: () -> Unit, open: (Strin
                         }
                     }
                     if (chapters.groupId != null) {
-                        if (chapters.busy || chapters.error != null || chapters.notice != null ||
-                            (chapters.loaded && chapters.items.isEmpty())) item("chapter-state") {
-                            CopyRequestStatus(chapters.busy, chapters.loaded, chapters.error, chapters.notice,
-                                model.chapters::refresh, model.chapters::cancel)
-                            if (chapters.loaded && !chapters.busy && chapters.error == null && chapters.items.isEmpty()) {
-                                Text(if (chapters.next is SourceContinuation.Next) "本页暂无章节，可加载后续页" else "该分组暂无章节")
+                        if (chapters.items.isEmpty() && chapters.busy) item("chapter-placeholder") {
+                            Column(Modifier.fillMaxWidth().semantics { contentDescription = "正在加载章节" },
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                repeat(2) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        repeat(3) { ReadPlaceholder(Modifier.weight(1f).height(38.dp), ReadingSurfaceStyle.chipShape) }
+                                    }
+                                }
                             }
+                        } else if (chapters.loaded && chapters.items.isEmpty() && chapters.error == null &&
+                            chapters.appendError == null && chapters.notice == null) item("chapter-empty") {
+                            Text(if (chapters.next is SourceContinuation.Next) "本页暂无章节，可加载后续页" else "该分组暂无章节")
                         }
-                        if (chapters.items.isNotEmpty() || chapters.next is SourceContinuation.Next ||
-                            chapters.busy || chapters.appendError != null) item("directory") {
-                            RecordedDetailCatalog(session, sourceId, mangaId, chapterEntries(chapters.items), detail.progress?.chapterId, { read?.invoke(it) },
-                                busy = chapters.busy, hasMore = chapters.next is SourceContinuation.Next, more = model.chapters::more,
-                                appendError = chapters.appendError, enabled = read != null,
-                                totalCount = chapters.total ?: detail.groups?.firstOrNull { it.id == chapters.groupId }?.chapterCount?.toLong())
+                        if (chapters.items.isNotEmpty() || (!chapters.busy &&
+                            (chapters.next is SourceContinuation.Next || chapters.appendError != null))) {
+                            item("directory:$sourceId:$mangaId:${chapters.groupId}") {
+                                RecordedDetailCatalog(session, sourceId, mangaId, chapterEntries(chapters.items),
+                                    detail.progress?.chapterId, { read?.invoke(it) }, busy = chapters.busy,
+                                    hasMore = chapters.next is SourceContinuation.Next,
+                                    more = if (chapters.error == null && chapters.notice == null) model.chapters::more else null,
+                                    appendError = chapters.appendError, enabled = read != null,
+                                    totalCount = chapters.total ?: groups?.firstOrNull { it.id == chapters.groupId }?.chapterCount?.toLong())
+                            }
                         }
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun CopyRequestStatus(busy: Boolean, loaded: Boolean, error: String?, notice: String?, refresh: () -> Unit, cancel: () -> Unit) {
-    if (busy) {
-        Text(if (loaded) "正在加载，已有内容保留…" else "正在读取图源…", modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        RequestLoading()
-        TextButton(onClick = cancel) { Text("取消请求") }
-    }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
-    notice?.let { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
-    if (error != null || notice != null) TextButton(onClick = feedbackAttempt(refresh), enabled = !busy) { Text("重试加载") }
 }

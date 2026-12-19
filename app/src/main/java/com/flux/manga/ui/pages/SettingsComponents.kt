@@ -33,11 +33,11 @@ import com.flux.manga.ui.glass.WorldColors
 import com.flux.manga.ui.navigation.PrototypeWorld
 
 internal val SettingsPagePadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp)
-internal val SettingsSectionSpacing = Arrangement.spacedBy(12.dp)
+internal val SettingsSectionSpacing = Arrangement.spacedBy(18.dp)
 internal object SettingsStyle {
-    val actionShape = RoundedCornerShape(20.dp)
-    val fieldShape = RoundedCornerShape(16.dp)
-    val optionShape = RoundedCornerShape(16.dp)
+    val actionShape = RoundedCornerShape(12.dp)
+    val fieldShape = RoundedCornerShape(12.dp)
+    val optionShape = RoundedCornerShape(12.dp)
     val actionPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
 }
 // Bare groups own the row inset; padded panels reset it to avoid double indentation.
@@ -98,24 +98,26 @@ internal fun SettingsTextField(value: String, onValueChange: (String) -> Unit, m
         singleLine = singleLine, visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
         textStyle = MaterialTheme.typography.bodyLarge, shape = SettingsStyle.fieldShape,
-        colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant))
+        colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+            focusedContainerColor = ReadingSurfaceStyle.card, unfocusedContainerColor = ReadingSurfaceStyle.card))
 }
 
 @Composable
 internal fun SettingsFilterChip(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit,
     modifier: Modifier = Modifier, enabled: Boolean = true, trailingIcon: (@Composable () -> Unit)? = null) {
-    FilterChip(selected, onClick, label = {
-        ProvideTextStyle(MaterialTheme.typography.labelLarge.copy(textAlign = TextAlign.Center)) { label() }
-    }, modifier = modifier.heightIn(min = referenceActionHeight()), enabled = enabled,
-        shape = SettingsStyle.optionShape, trailingIcon = trailingIcon,
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = ReadingSurfaceStyle.action, labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            selectedTrailingIconColor = MaterialTheme.colorScheme.onSecondaryContainer),
-        border = FilterChipDefaults.filterChipBorder(enabled, selected,
-            borderColor = MaterialTheme.colorScheme.outlineVariant,
-            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = .2f)))
+    val colors = MaterialTheme.colorScheme
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 40.dp) {
+        FilterChip(selected, onClick, label = {
+            ProvideTextStyle(MaterialTheme.typography.labelLarge.copy(textAlign = TextAlign.Center)) { label() }
+        }, modifier = modifier.heightIn(min = 38.dp), enabled = enabled,
+            shape = ReadingSurfaceStyle.capsuleShape, trailingIcon = trailingIcon,
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = ReadingSurfaceStyle.action, labelColor = colors.onSurfaceVariant,
+                selectedContainerColor = colors.primaryContainer,
+                selectedLabelColor = colors.onPrimaryContainer,
+                selectedTrailingIconColor = colors.onPrimaryContainer),
+            border = if (selected) null else BorderStroke(Dp.Hairline, ReadingSurfaceStyle.outline))
+    }
 }
 
 @Composable
@@ -130,7 +132,7 @@ internal fun SettingsCheckboxRow(title: String, checked: Boolean, change: (Boole
             if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Checkbox(checked, onCheckedChange = null, enabled = enabled)
+        SelectionMark(checked, enabled)
     }
 }
 
@@ -145,15 +147,16 @@ internal fun SettingsHeading(title: String, subtitle: String, back: () -> Unit,
     val imeVisible = WindowInsets.isImeVisible
     val backInteraction = remember { MutableInteractionSource() }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             IconButton(onClick = { if (imeVisible) { keyboard?.hide(); focus.clearFocus() } else back() },
                 interactionSource = backInteraction,
-                modifier = Modifier.compactBackTarget().then(backModifier).size(48.dp).semantics { contentDescription = "返回" }) {
+                modifier = Modifier.compactBackTarget().then(backModifier).size(width = 48.dp, height = 44.dp)
+                    .semantics { contentDescription = "返回" }) {
                 SettingsChevron(back = true, modifier = Modifier.referencePressFeedback(backInteraction))
             }
             Text(title, Modifier.weight(1f).semantics { heading() },
-                style = MaterialTheme.typography.titleLarge)
+                style = MaterialTheme.typography.headlineSmall)
             if (actions != null) actions()
         }
         if (subtitle.isNotBlank()) Text(subtitle, Modifier.padding(start = 36.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -171,10 +174,10 @@ internal fun Modifier.compactBackTarget() = layout { measurable, constraints ->
 @Composable
 internal fun SettingsGroup(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!title.isNullOrBlank()) Text(title, Modifier.padding(horizontal = 16.dp).semantics { heading() },
-            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Surface(Modifier.fillMaxWidth().readingCardShadow(), shape = ReadingSurfaceStyle.cardShape,
-            color = ReadingSurfaceStyle.card, border = ReadingSurfaceStyle.border,
+        if (!title.isNullOrBlank()) Text(title, Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        Surface(Modifier.fillMaxWidth(), shape = ReadingSurfaceStyle.cardShape,
+            color = ReadingSurfaceStyle.card, border = BorderStroke(Dp.Hairline, ReadingSurfaceStyle.outline),
             contentColor = MaterialTheme.colorScheme.onSurface) {
             CompositionLocalProvider(LocalSettingsRowInset provides 16.dp) {
                 Column(content = content)
@@ -186,6 +189,16 @@ internal fun SettingsGroup(title: String? = null, content: @Composable ColumnSco
 @Composable
 internal fun SettingsDivider() {
     HorizontalDivider(Modifier.padding(horizontal = LocalSettingsRowInset.current ?: 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+/** Use a single accent area for the active setting or the page's main figure. */
+@Composable
+internal fun SettingsSummary(content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onSurface) {
+        Column(Modifier.fillMaxWidth().padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    }
 }
 
 @Composable
@@ -225,9 +238,9 @@ internal fun SettingsRow(title: String, summary: String, tag: String, symbol: Se
         .heightIn(min = if (prominent) 64.dp else 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.CenterStart) {
         // Decorative leading symbols yield room to text on narrow windows / large fonts.
-        val showSymbol = symbol != null && maxWidth >= 280.dp && LocalDensity.current.fontScale < 1.5f
+        val showSymbol = symbol != null && maxWidth >= 230.dp && LocalDensity.current.fontScale < 1.5f
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (showSymbol) SettingsGlyph(symbol!!, Modifier.size(24.dp))
+            if (showSymbol) SettingsGlyph(symbol!!, Modifier.size(22.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
                 if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -282,7 +295,7 @@ internal fun SettingsChoiceRow(title: String, selected: Boolean, select: () -> U
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
-            RadioButton(selected, onClick = null, enabled = enabled)
+            SelectionMark(selected, enabled)
         }
     }
 }

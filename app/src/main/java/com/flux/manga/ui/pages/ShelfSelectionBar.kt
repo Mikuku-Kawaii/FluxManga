@@ -11,42 +11,53 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
-/** Actions use the exact same compact text button as the shelf reading filters. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ShelfSelectionBar(
-    canEdit: Boolean, hasBooks: Boolean, hasSelection: Boolean,
-    selectAll: () -> Unit, clear: () -> Unit, unfavorite: () -> Unit, cancel: () -> Unit,
+    canEdit: Boolean, hasBooks: Boolean, count: Int, processing: Boolean,
+    selectAll: () -> Unit, clear: () -> Unit, organize: () -> Unit, unfavorite: () -> Unit, cancel: () -> Unit,
 ) {
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-        itemVerticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("已选 $count 部", Modifier.weight(1f).semantics { heading() },
+            style = MaterialTheme.typography.titleMedium)
         ShelfTextButton("全选", selectAll, enabled = canEdit && hasBooks)
-        ShelfTextButton("清空", clear, enabled = canEdit && hasSelection)
-        ShelfTextButton("取消收藏", unfavorite, enabled = canEdit && hasSelection)
-        ShelfTextButton("取消", cancel, enabled = true)
+        ShelfTextButton("清空", clear, enabled = canEdit && count > 0)
+        ShelfTextButton(if (processing) "停止" else "取消", cancel, enabled = true)
+    }
+    if (!processing) Row(Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val enabled = canEdit && count > 0
+        FilledTonalButton(organize, Modifier.weight(1f).heightIn(min = 48.dp), enabled = enabled,
+            shape = SettingsStyle.actionShape, contentPadding = PaddingValues(horizontal = 8.dp),
+            colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer)) { Text("分组整理") }
+        OutlinedButton(unfavorite, Modifier.weight(1f).heightIn(min = 48.dp), enabled = enabled,
+            shape = SettingsStyle.actionShape, contentPadding = PaddingValues(horizontal = 8.dp),
+            border = ReadingSurfaceStyle.border,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("取消收藏") }
     }
 }
 
 @Composable
 internal fun ShelfTextButton(label: String, action: () -> Unit, enabled: Boolean,
     modifier: Modifier = Modifier, selected: Boolean? = null, drawSelection: Boolean = true) {
-    val background = referenceStateColor(if (selected == true && drawSelection) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-    val ink = referenceStateColor(if (selected == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-    TextButton(action, enabled = enabled, shape = RoundedCornerShape(14.dp),
+    val background = referenceStateColor(if (selected == true && drawSelection) MaterialTheme.colorScheme.onSurface else Color.Transparent)
+    val ink = referenceStateColor(if (selected == true) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface)
+    TextButton(action, enabled = enabled, shape = ReadingSurfaceStyle.capsuleShape,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
         colors = ButtonDefaults.textButtonColors(containerColor = background,
             contentColor = ink),
         modifier = modifier.then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier)) {
@@ -54,21 +65,24 @@ internal fun ShelfTextButton(label: String, action: () -> Unit, enabled: Boolean
     }
 }
 
-/** One continuously moving selection surface; result cards never flash or change opacity. */
+internal val shelfFilterOrder = listOf(ShelfFilter.ALL, ShelfFilter.UNREAD, ShelfFilter.READING, ShelfFilter.READ)
+
+/** The equal-width segments and their indicator share the trough's padded bounds. */
 @Composable
-internal fun ShelfFilterIndicator(target: Rect, modifier: Modifier = Modifier) {
+internal fun ShelfFilterIndicator(filter: ShelfFilter, modifier: Modifier = Modifier) {
     val enabled = LocalReferenceMotionEnabled.current
     val spec = if (enabled) tween<Float>(220, easing = LinearOutSlowInEasing) else snap<Float>()
-    val left by animateFloatAsState(target.left, spec, label = "filter-left")
-    val top by animateFloatAsState(target.top, spec, label = "filter-top")
-    val width by animateFloatAsState(target.width, spec, label = "filter-width")
-    val height by animateFloatAsState(target.height, spec, label = "filter-height")
-    val color = MaterialTheme.colorScheme.secondaryContainer
+    val position by animateFloatAsState(shelfFilterOrder.indexOf(filter).toFloat(), spec, label = "filter-position")
+    val color = ReadingSurfaceStyle.card
+    val outline = ReadingSurfaceStyle.outline
     Canvas(modifier.clearAndSetSemantics { }) {
-        val inset = 4.dp.toPx()
-        drawRoundRect(color, topLeft = Offset(left, top + inset),
-            size = Size(width, (height - inset * 2).coerceAtLeast(0f)),
-            cornerRadius = CornerRadius(14.dp.toPx()))
+        val width = size.width / shelfFilterOrder.size
+        val left = if (layoutDirection == LayoutDirection.Rtl) size.width - (position + 1f) * width else position * width
+        val origin = Offset(left, 0f)
+        val segment = Size(width, size.height)
+        val radius = CornerRadius(10.dp.toPx())
+        drawRoundRect(color, origin, segment, radius)
+        drawRoundRect(outline, origin, segment, radius, style = Stroke(width = Stroke.HairlineWidth))
     }
 }
 
@@ -80,7 +94,7 @@ internal fun shelfResultSlide(filter: ShelfFilter): Modifier {
     var previous by remember { mutableStateOf(filter) }
     LaunchedEffect(filter, enabled) {
         val changed = previous != filter
-        val direction = if (filter.ordinal > previous.ordinal) 1f else -1f
+        val direction = if (shelfFilterOrder.indexOf(filter) > shelfFilterOrder.indexOf(previous)) 1f else -1f
         previous = filter
         if (enabled && changed) {
             // Rapid selections continue from the current drawn position rather than jumping again.

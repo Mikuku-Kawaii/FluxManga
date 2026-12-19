@@ -80,16 +80,20 @@ internal fun PublicWebAccountPage(session: WorldSession, site: PublicWebSite, ba
         owner.lifecycle.addObserver(observer)
         onDispose { alive = false; operation?.cancel(); password = ""; owner.lifecycle.removeObserver(observer) }
     }
-    LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = SettingsPagePadding,
+    val navigation = rememberSourceSettingsNavigation(back)
+    val status = accountStatus(loaded, verified, account != null, busy)
+    LazyColumn(Modifier.fillMaxSize().imePadding(), state = navigation.scroll, contentPadding = SettingsPagePadding,
         verticalArrangement = SettingsSectionSpacing) {
-        item { SettingsHeading(site.label, "账号与图源", back) }
-        item("source-network") { SourceNetworkSettings(session, requireNotNull(com.flux.manga.data.SourceKind.of(site.sourceId))) }
-        item { SettingsGroup {
-            SettingsRow("浏览作品", "目录、搜索与详情", "public-source-browse", SettingsSymbol.SOURCES, browse)
-        } }
-        item { AccountPanel("账号登录") {
-            Text(accountStatus(loaded, verified, account != null, busy), style = MaterialTheme.typography.titleMedium)
-            account?.let { Text(it.name, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { SettingsHeading(navigation.title(site.label), "", navigation::back) }
+        sourceSettingsOverview(navigation, status + account?.name?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty())
+        if (navigation.section == SourceSettingsSection.OVERVIEW) {
+            item("source-network") { SourceNetworkSettings(session, requireNotNull(com.flux.manga.data.SourceKind.of(site.sourceId))) }
+            item { SettingsGroup {
+                SettingsRow("浏览作品", "目录、搜索与详情", "public-source-browse", SettingsSymbol.SOURCES, browse)
+            } }
+        }
+        if (navigation.section == SourceSettingsSection.ACCOUNT) item { SettingsPanel {
+            AccountSummary(status, "", account?.name.orEmpty())
             if (site == PublicWebSite.MANHUAGUI) {
                 SettingsTextField(username, { username = it }, Modifier.fillMaxWidth(), enabled = !busy,
                     label = { Text("用户名或邮箱") }, singleLine = true)
@@ -104,8 +108,7 @@ internal fun PublicWebAccountPage(session: WorldSession, site: PublicWebSite, ba
                 }
                 Text("使用漫画柜官网账号登录，会话加密保存在本机。", style = MaterialTheme.typography.bodySmall)
             } else {
-                SettingsButton(onClick = { browser = true; error = null; notice = null }, enabled = loaded && !busy,
-                    modifier = Modifier.fillMaxWidth()) { Text("应用内网页登录 / 注册") }
+                AccountWebButton(loaded && !busy) { browser = true; error = null; notice = null }
                 Text(if (site == PublicWebSite.KUAIKAN) "在官网使用手机号密码或短信验证码登录，完成网站验证后点击连接账号。"
                     else "在官网使用手机号或账号密码登录，完成后点击连接账号。", style = MaterialTheme.typography.bodySmall)
             }
@@ -114,7 +117,7 @@ internal fun PublicWebAccountPage(session: WorldSession, site: PublicWebSite, ba
                 SettingsTextButton(::refresh, enabled = !busy) { Text("检查账号状态") }
                 if (account != null) SettingsTextButton(onClick = { launch {
                     accept(null); notice = "已退出本机账号，书库和阅读进度保留"
-                } }, enabled = !busy) { Text("退出账号") }
+                } }, enabled = !busy) { Text("退出登录 · 保留书库") }
             }
         } }
         if (busy || error != null || notice != null) item {
@@ -125,7 +128,7 @@ internal fun PublicWebAccountPage(session: WorldSession, site: PublicWebSite, ba
             PublicWebSite.MANHUAGUI -> "VPN 线路不兼容时，可开启绕过 VPN 或关闭代理。沿用网站公开目录，阅读不会自动跨章节目录切换。"
             else -> "开启图源开关后参与首页与聚合搜索。"
         }, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        item { Text("本页连接账号，不会自动导入原站收藏或覆盖本机书库。", style = MaterialTheme.typography.bodySmall,
+        if (navigation.section == SourceSettingsSection.ACCOUNT) item { Text("本页连接账号，不会自动导入原站收藏或覆盖本机书库。", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
     if (browser) {

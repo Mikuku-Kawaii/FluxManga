@@ -37,20 +37,27 @@ data class LiquidGlassTokens(
         fun at(fraction: Float, frostedLens: Boolean = false): LiquidGlassTokens {
             val progress = fraction.coerceIn(0f, 1f)
             val palette = GlassTokens.paletteAt(progress)
-            val active = if (frostedLens) lerp(Color(0xFF285DA8), Color(0xFFDCA477), progress)
-                else lerp(WorldColors.Blue, WorldColors.Copper, progress)
+            val active = lerp(WorldColors.Blue, WorldColors.Copper, progress)
             return LiquidGlassTokens(
-                glassSurfaceBase = if (frostedLens) lerp(WorldColors.LightSurface.copy(alpha = .20f),
-                    WorldColors.DarkSurface.copy(alpha = .28f), progress) else palette.fill,
-                glassSpecularRimBright = lerp(WorldColors.LightBackground, WorldColors.DarkInk, progress).copy(alpha = .70f - .24f * progress),
-                glassSpecularRimDim = palette.outline.copy(alpha = .38f),
-                activePillSurface = if (frostedLens) lerp(WorldColors.LightSurface.copy(alpha = .20f),
-                    WorldColors.DarkSurface.copy(alpha = .28f), progress) else palette.selected.copy(alpha = .32f + .16f * progress),
-                activePillBorderGlow = active.copy(alpha = if (frostedLens) .22f else .34f),
+                glassSurfaceBase = if (frostedLens) lerp(Color(0xFFFCFDFF),
+                    Color(0xFF1A1E29), progress) else palette.fill,
+                glassSpecularRimBright = if (frostedLens) lerp(Color.White.copy(alpha = .92f),
+                    Color.White.copy(alpha = .12f), progress)
+                else lerp(Color.White.copy(alpha = .90f), Color.White.copy(alpha = .38f), progress),
+                glassSpecularRimDim = if (frostedLens) lerp(WorldColors.LightLine,
+                    WorldColors.DarkLine, progress) else palette.outline,
+                activePillSurface = if (frostedLens) lerp(WorldColors.LightSelected,
+                    WorldColors.DarkSelected, progress)
+                else lerp(Color.Black.copy(alpha = .08f), Color.White.copy(alpha = .12f), progress),
+                activePillBorderGlow = lerp(Color.White.copy(alpha = .92f), Color.White.copy(alpha = .34f), progress),
                 activeAmbientGlow = palette.tint.copy(alpha = .12f),
                 contentPrimaryActive = active,
-                contentSecondaryMuted = palette.muted,
-                contentSubtle = palette.muted.copy(alpha = .68f),
+                contentSecondaryMuted = if (frostedLens) lerp(WorldColors.LightMuted,
+                    WorldColors.DarkMuted, progress)
+                else lerp(WorldColors.LightInk.copy(alpha = .84f),
+                    WorldColors.DarkInk.copy(alpha = .86f), progress),
+                contentSubtle = lerp(WorldColors.LightInk.copy(alpha = .42f),
+                    WorldColors.DarkInk.copy(alpha = .45f), progress),
                 surfaceInverse = lerp(WorldColors.DarkBackground, WorldColors.LightBackground, progress),
                 accentWarningBadge = WorldColors.Copper,
             )

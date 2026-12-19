@@ -1,6 +1,8 @@
 package com.flux.manga.ui.pages
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.toggleable
@@ -54,9 +56,44 @@ internal fun TransferDisclosure(title: String, content: @Composable ColumnScope.
 
 @Composable
 internal fun TransferProgress(done: Long, total: Long?, active: Boolean, text: String) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     val fraction = transferFraction(done, total)
-    if (fraction != null) Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = ReadingSurfaceStyle.muted)
+            if (fraction != null) Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary)
+        }
+        if (fraction != null) LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+        else if (active) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+internal fun DownloadSummary(jobs: List<ChapterDownload>, policy: String) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val active = jobs.count { DownloadQueueFilter.ACTIVE.accepts(it.status) }
+    val complete = jobs.count { it.status == DownloadStatus.COMPLETE }
+    SettingsSummary {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReferenceIcon(ReferenceSymbol.DOWNLOAD)
+            Text(policy, style = MaterialTheme.typography.bodyMedium)
+        }
+        Text(android.text.format.Formatter.formatFileSize(context, jobs.sumOf { it.bytes }),
+            style = MaterialTheme.typography.headlineMedium)
+        Text("已完成 $complete 项  ·  等待或下载中 $active 项", style = MaterialTheme.typography.bodySmall,
+            color = ReadingSurfaceStyle.muted)
+    }
+}
+
+@Composable
+internal fun DownloadCard(selected: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = ReadingSurfaceStyle.cardShape,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else ReadingSurfaceStyle.card,
+        contentColor = MaterialTheme.colorScheme.onSurface, border = ReadingSurfaceStyle.border) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
+    }
 }
 
 /** Public and encrypted queues share presentation, never their storage or task owners. */
@@ -65,15 +102,19 @@ internal fun DownloadTaskProgress(job: ChapterDownload) {
     var details by rememberSaveable(job.id) { mutableStateOf(false) }
     job.error?.let { RequestFeedback("${job.title}：$it", busy = job.status == DownloadStatus.RUNNING) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(job.status.downloadLabel(), Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-            color = if (job.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        val failure = job.status == DownloadStatus.FAILED
+        Text(job.status.downloadLabel(), Modifier.clip(ReadingSurfaceStyle.capsuleShape)
+            .background(if (failure) MaterialTheme.colorScheme.errorContainer else ReadingSurfaceStyle.action)
+            .padding(horizontal = 10.dp, vertical = 5.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.labelMedium,
+            color = if (failure) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.weight(1f))
         TextButton({ details = true }) { Text(if (job.error != null) "查看原因" else "详情") }
     }
     if (job.status != DownloadStatus.COMPLETE && (job.completed > 0 || job.status == DownloadStatus.RUNNING)) {
-        val fraction = transferFraction(job.completed.toLong(), job.pages.size.toLong().takeIf { it > 0 })
-        if (fraction != null) Text("已保存 ${job.completed} / ${job.pages.size} 页 · ${(fraction * 100).toInt()}%",
-            style = MaterialTheme.typography.bodySmall)
-        else if (job.status == DownloadStatus.RUNNING) Text("正在读取页数…", style = MaterialTheme.typography.bodySmall)
+        val total = job.pages.size.toLong().takeIf { it > 0 }
+        TransferProgress(job.completed.toLong(), total, job.status == DownloadStatus.RUNNING,
+            if (total == null) "正在读取页数…" else "已保存 ${job.completed} / $total 页")
     }
     if (details) ReferenceSheet(onDismissRequest = { details = false }, title = { Text("下载详情") },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -110,7 +151,7 @@ internal fun DownloadFilterChips(filter: DownloadQueueFilter, jobs: List<Chapter
     change: (DownloadQueueFilter) -> Unit) {
     FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         DownloadQueueFilter.entries.forEach { value ->
-            FilterChip(filter == value, { change(value) }, enabled = enabled,
+            SettingsFilterChip(filter == value, { change(value) }, enabled = enabled,
                 label = { Text("${value.label} ${jobs.count { value.accepts(it.status) }}") })
         }
     }
@@ -119,14 +160,15 @@ internal fun DownloadFilterChips(filter: DownloadQueueFilter, jobs: List<Chapter
 @Composable
 internal fun DownloadChapterChoice(title: String, selected: Boolean, enabled: Boolean, status: String?, select: (Boolean) -> Unit) {
     Column {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(selected, enabled = enabled,
+        Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else ReadingSurfaceStyle.card)
+            .heightIn(min = 56.dp).toggleable(selected, enabled = enabled,
             role = Role.Checkbox, onValueChange = select).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(selected, null, enabled = enabled)
+            SelectionMark(selected, enabled = enabled)
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }

@@ -9,11 +9,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 internal val LocalDetailFullInformation = compositionLocalOf { false }
-internal val LocalDetailHeroTags = compositionLocalOf { false }
 internal val LocalDetailInformationDismiss = compositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
@@ -29,7 +30,7 @@ internal fun DetailInformationDialog(title: String, close: () -> Unit, content: 
 /** A compact metadata line never expands the cover; its full value stays directly accessible. */
 @Composable
 internal fun DetailInfoText(text: String, label: String = "作品信息", modifier: Modifier = Modifier,
-    style: TextStyle = MaterialTheme.typography.bodyMedium,
+    style: TextStyle = LocalTextStyle.current,
     color: Color = ReadingSurfaceStyle.muted) {
     var overflow by remember(text) { mutableStateOf(false) }
     var expanded by remember(text) { mutableStateOf(false) }
@@ -52,7 +53,8 @@ internal fun DetailAuthors(names: List<Pair<String, String>>, search: ((String) 
             style = MaterialTheme.typography.bodyMedium)
     } else {
         Text("$heading：${authors.joinToString(" / ") { it.second }}", maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+            color = ReadingSurfaceStyle.accentInk,
             modifier = Modifier.clickable(onClickLabel = "查看$heading") { expanded = true })
     }
     if (expanded) DetailInformationDialog(heading, { expanded = false }) {

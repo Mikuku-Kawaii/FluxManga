@@ -32,13 +32,27 @@ internal fun accountStatus(loaded: Boolean, verified: Boolean, saved: Boolean, b
 /** Reports only the account facts supplied by its owner, never infers expiry from a network error. */
 @Composable
 internal fun AccountSummary(status: String, importScope: String, name: String = "") {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(status, style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        if (name.isNotBlank()) Text(name, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("可导入：$importScope", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+        Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            com.flux.manga.ui.LucideIcon(com.flux.manga.R.drawable.lucide_lock_keyhole)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(status, style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                if (name.isNotBlank()) Text(name, style = MaterialTheme.typography.bodyMedium)
+                if (importScope.isNotBlank()) Text("可导入 · $importScope", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AccountWebButton(enabled: Boolean, open: () -> Unit) {
+    SettingsButton(open, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+        Text("网页登录 / 注册")
+        Spacer(Modifier.width(6.dp))
+        ReferenceIcon(ReferenceSymbol.NEXT, Modifier.size(16.dp))
     }
 }
 
@@ -61,7 +75,7 @@ internal fun AccountPanel(title: String, content: @Composable ColumnScope.() -> 
 @Composable
 internal fun SourceLibraryImportCard(scope: String, available: Boolean, busy: Boolean,
     tag: String, open: () -> Unit) {
-    AccountPanel("书库导入") {
+    AccountPanel("收藏导入") {
         Text(scope, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (!available) Text("请先完成上方账号连接。", style = MaterialTheme.typography.bodyMedium)
         SettingsButton(open, enabled = available && !busy, modifier = Modifier.fillMaxWidth().testTag(tag)) {
@@ -142,6 +156,9 @@ internal fun AccountRequestStatus(busy: Boolean, stage: String?, error: String?,
 
 @Composable
 internal fun ImportTaskProgress(processed: Int, total: Int?, done: Boolean = false) {
+    importFraction(processed, total)?.let { fraction ->
+        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+    }
     Text(if (total == null) "已处理 $processed 条" + (if (done) "" else " · 总量待确认") else "已处理 $processed / $total 条",
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
 }
@@ -172,7 +189,7 @@ internal fun ImportPreviewRow(title: String, subtitle: String?, selected: Boolea
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).heightIn(min = 56.dp).toggleable(selected, enabled = enabled,
                 role = Role.Checkbox, onValueChange = select), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(selected, null, enabled = enabled)
+                SelectionMark(selected, enabled = enabled)
                 Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(title, style = MaterialTheme.typography.titleMedium)
                     subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }

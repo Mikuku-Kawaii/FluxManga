@@ -31,3 +31,10 @@ lighting with inner thickness shading. SDF union geometry and motion remain
 unchanged. Background replay, ColorMatrix vibrancy, protruding lens contours and
 foreground-only shadows use existing Compose / Android APIs; no new upstream
 implementation or dependency was imported.
+
+Modified 2026-12-19 (Route A): adapted Kyant0/AndroidLiquidGlass 2.0
+(2.0.1, commit above), catalog/components/LiquidBottomTabs.kt and
+catalog/utils/DampedDragAnimation.kt. The three-layer droplet uses 8dp blur,
+24dp bevel refraction, normalized spectral dispersion and press/drag springs
+on FluxManga's existing session-scoped Compose layers. Apache-2.0.
+No external dependency added.

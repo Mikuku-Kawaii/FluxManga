@@ -95,6 +95,16 @@ internal fun SpaceStoragePage(session: WorldSession, back: () -> Unit, downloads
             state.error?.let { RequestFeedback(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
             state.result?.let { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
         } }
+        state.usage?.let { usage -> item("usage") {
+            val bytes = if (public) usage.covers.bytes + usage.catalogPages.bytes + usage.readerPages.bytes
+                else usage.privateResources.bytes
+            SettingsSummary {
+                Text(if (public) "表世界缓存" else "里世界加密缓存", style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary)
+                Text(android.text.format.Formatter.formatFileSize(app, bytes), style = MaterialTheme.typography.headlineLarge)
+                Text("搜索记录 ${usage.searches} 条  ·  最近观看 ${usage.visits} 条", style = MaterialTheme.typography.bodyMedium)
+            }
+        } }
         item { SettingsGroup("选择清理项目") {
             if (public) CleanupOption("书库封面缓存", state.usage?.covers?.let { "${it.files} 个文件 · ${android.text.format.Formatter.formatFileSize(app, it.bytes)}" } ?: "尚未读取",
                 covers, editable) { covers = it }

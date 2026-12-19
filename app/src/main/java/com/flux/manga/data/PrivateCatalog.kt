@@ -27,47 +27,108 @@ internal class PrivateCatalog(private val app: Context, private val session: Wor
     }
     private fun card(source: String, id: String, title: String, author: String = "") = MangaCard(MangaKey(PrototypeWorld.NSFW, source, id), title, null, true, author = author)
     private fun next(page: Int?) = page?.let { SourceContinuation.Next(SourcePageRequest.Page(it.toUInt())) } ?: SourceContinuation.End
-    suspend fun load(feed: String, query: String, page: SourcePageRequest, mode: String = "search"): SourceCardPage = coroutineScope {
-        active()
-        val number = when (page) { SourcePageRequest.Start -> 1; is SourcePageRequest.Page -> page.number.toInt(); else -> 1 }
-        val result = when (feed) {
-            JM_SOURCE -> {
+    suspend fun load(feed: String, query: String, page: SourcePageRequest, mode: String = "search",
+        ranking: RankingPeriod? = null): SourceCardPage {
+        val rankedSearch = if (mode == "search") ranking else null
+        if (rankedSearch != null && !supportsRankedSearch(feed, rankedSearch)) throw SourceException.Unsupported(SourceOperation.SEARCH)
+        return readPage(feed, page,
+            jm = { client, number ->
+                when (mode) {
+                    "recommendations" -> client.recommendations()
+                    "updates" -> client.catalog(number)
+                    "category" -> client.catalog(number, category = query)
+                    else -> if (rankedSearch != null) {
+                        val order = when (rankedSearch) {
+                            RankingPeriod.DAY -> "mv_t"
+                            RankingPeriod.WEEK -> "mv_w"
+                            RankingPeriod.MONTH -> "mv_m"
+                            RankingPeriod.TOTAL -> "mv"
+                        }
+                        client.search(query, number, order = order)
+                    } else client.search(query, number)
+                }
+            },
+            pica = { client, number ->
+                when (mode) {
+                    "recommendations" -> client.recommendations()
+                    "updates" -> client.catalog("", number)
+                    "category" -> client.catalog(query, number)
+                    else -> if (rankedSearch != null) {
+                        if (rankedSearch != RankingPeriod.TOTAL) throw SourceException.Unsupported(SourceOperation.SEARCH)
+                        client.search(query, number, sort = "vd")
+                    } else client.search(query, number)
+                }
+            },
+            gallery = { client, cursor -> client.browse(false, query, "all", cursor) },
+        )
+    }
+
+    suspend fun loadRanking(feed: String, period: RankingPeriod, page: SourcePageRequest): SourceCardPage =
+        readPage(feed, page,
+            jm = { client, number ->
+                val order = when (period) {
+                    RankingPeriod.DAY -> "mv_t"
+                    RankingPeriod.WEEK -> "mv_w"
+                    RankingPeriod.MONTH -> "mv_m"
+                    RankingPeriod.TOTAL -> "mv"
+                }
+                client.catalog(number, order = order)
+            },
+            pica = { client, number ->
+                if (period != RankingPeriod.TOTAL && number != 1) throw SourceException.InvalidRequest()
+                when (period) {
+                    RankingPeriod.DAY -> client.rank("H24")
+                    RankingPeriod.WEEK -> client.rank("D7")
+                    RankingPeriod.MONTH -> client.rank("D30")
+                    RankingPeriod.TOTAL -> client.catalog("", number, sort = "vd")
+                }
+            },
+            gallery = { client, cursor -> client.ranking(period, cursor) },
+        )
+
+    private suspend fun readPage(
+        feed: String,
+        page: SourcePageRequest,
+        jm: suspend (JmClient, Int) -> JmPage,
+        pica: suspend (PicaClient, Int) -> PicaPage<PicaBook>,
+        gallery: suspend (EhClient, String?) -> EhBatch,
+    ): SourceCardPage = coroutineScope {
+        ensureActive(); active()
+        fun number() = when (page) {
+            SourcePageRequest.Start -> 1
+            is SourcePageRequest.Page -> page.number.toInt().also { if (it < 1) throw SourceException.InvalidRequest() }
+            else -> throw SourceException.InvalidRequest()
+        }
+        val result = when {
+            isJmSource(feed) -> {
                 val config = JmStore(app, session).settings()
+                if (feed != JM_SOURCE && feed != config.account?.source) throw IOException("请登录原账号")
                 JmClient(session, config, config.account?.source ?: JM_SOURCE, this).use { client ->
-                    val batch = when (mode) {
-                        "recommendations" -> client.recommendations()
-                        "updates" -> client.catalog(number, popular = false)
-                        "category" -> client.catalog(number, category = query)
-                        else -> client.search(query, number)
-                    }
+                    val batch = jm(client, number())
                     SourceCardPage(batch.books.map { card(client.source, it.id, it.title, it.author).copy(updatedAt = it.updatedAt.takeIf(String::isNotBlank)) }, next(batch.next))
                 }
             }
-            PICA -> {
+            feed == PICA || isPicaSource(feed) -> {
                 val account = PicaStore(app, session).account() ?: throw IOException("登录后可加载作品，请前往图源管理")
+                if (feed != PICA && feed != account.source) throw IOException("请登录原账号")
                 PicaClient(session, account, this, session.picaAccount(app)).use { client ->
-                    val batch = when (mode) {
-                        "recommendations" -> client.recommendations()
-                        "updates" -> client.catalog("", number)
-                        "category" -> client.catalog(query, number)
-                        else -> client.search(query, number)
-                    }
+                    val batch = pica(client, number())
                     SourceCardPage(batch.items.map { card(account.source, it.id, it.title, it.author).copy(
                         updatedAt = it.updatedAt.takeIf(String::isNotBlank), coverUrl = it.cover.takeIf(String::isNotBlank),
                         sourceTags = (it.tags + it.categories).takeIf { _ -> it.tagsKnown }) }, next(batch.next))
                 }
             }
-            else -> {
+            feed == EH_SOURCE || feed == EX -> {
                 val site = if (feed == EX) GallerySite.EX else GallerySite.EH
                 val config = EhStore(app, session, site).settings()
                 if (site == GallerySite.EX && config.account == null) throw IOException("请先在图源管理独立登录 ExHentai")
                 EhClient(session, config.account, this, site).use { client ->
-                    val cursor = (page as? SourcePageRequest.Cursor)?.token
-                    val batch = client.browse(false, query, "all", cursor)
+                    val batch = gallery(client, (page as? SourcePageRequest.Cursor)?.token)
                     SourceCardPage(batch.books.map { card(site.source(config.account), it.id, it.title).copy(coverUrl = it.cover.takeIf(String::isNotBlank)) },
                         batch.next?.let { SourceContinuation.Next(SourcePageRequest.Cursor(it)) } ?: SourceContinuation.End)
                 }
             }
+            else -> throw SourceException.InvalidRequest()
         }
         ensureActive(); active(); result
     }

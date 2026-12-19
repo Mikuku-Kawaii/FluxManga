@@ -8,11 +8,11 @@ data class DockEffects(
     val refraction: Boolean = true, val saturation: Boolean = true,
     val frostedLens: Boolean = false,
 ) {
-    val backdropEnabled get() = sampling && !lowEffects
+    val backdropEnabled get() = sampling && !lowEffects && !frostedLens
     val blurEnabled get() = blur && backdropEnabled
     val saturationEnabled get() = saturation && backdropEnabled
-    val fusionEnabled get() = fusion && !lowEffects
-    fun highlightEnabled(api: Int) = highlight && !lowEffects && api >= 33
+    val fusionEnabled get() = fusion && !lowEffects && !frostedLens
+    fun highlightEnabled(api: Int) = highlight && !lowEffects && !frostedLens && api >= 33
     fun refractionEnabled(api: Int) = refraction && backdropEnabled && api >= 33
-    fun unifiedMaterial(api: Int) = fusionEnabled || highlightEnabled(api) || refractionEnabled(api)
+    fun unifiedMaterial(api: Int) = !frostedLens && (fusionEnabled || highlightEnabled(api) || refractionEnabled(api))
 }

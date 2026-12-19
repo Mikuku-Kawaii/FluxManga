@@ -156,7 +156,8 @@ internal class PrivateDownloadsModel(private val app: Application, private val s
             ReferenceActionsButton("下载设置", { showSettings = true })
         }) }
         item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("离页或锁屏暂停", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (state.ready) DownloadSummary(visibleJobs, "加密下载 · 离页或锁屏暂停")
+            else Text("离页或锁屏暂停", style = MaterialTheme.typography.bodySmall, color = ReadingSurfaceStyle.muted)
             if (state.busy) { RequestLoading(); TextButton(model::stop) { Text("暂停") } }
             state.message?.let { RequestFeedback(it) }
         } }
@@ -174,15 +175,14 @@ internal class PrivateDownloadsModel(private val app: Application, private val s
         }
         item { Text("下载任务 · ${visibleJobs.size}", style = MaterialTheme.typography.titleLarge) }
         if (state.ready && visibleJobs.isEmpty()) item { ReferenceEmptyState("暂无任务，请从作品详情选择下载章节。") }
-        items(visibleJobs, key = { it.id }) { job -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(job.title, style = MaterialTheme.typography.titleMedium)
+        items(visibleJobs, key = { it.id }) { job -> DownloadCard {
+            Text(job.title, style = ReadingSurfaceStyle.bookTitle)
             DownloadTaskProgress(job)
             FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (job.status == DownloadStatus.COMPLETE) TextButton({ read(job.source, job.manga, job.chapter) }, enabled = !state.busy) { Text("离线阅读") }
+                if (job.status == DownloadStatus.COMPLETE) SettingsButton({ read(job.source, job.manga, job.chapter) }, enabled = !state.busy) { Text("离线阅读") }
                 if (job.status in listOf(DownloadStatus.PAUSED, DownloadStatus.FAILED)) TextButton({ model.resume(job.id) }, enabled = !state.busy) { Text("继续 / 重试") }
                 TextButton({ remove = job }, enabled = !state.busy, shape = MaterialTheme.shapes.small) { Text("移除任务与下载副本") }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         } }
     }
     if (showSettings) ReferenceSheet(onDismissRequest = { showSettings = false }, title = { Text("下载设置") },

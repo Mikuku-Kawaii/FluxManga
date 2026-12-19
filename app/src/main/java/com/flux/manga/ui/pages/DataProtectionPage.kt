@@ -132,8 +132,8 @@ internal fun DataProtectionPage(session: WorldSession, back: () -> Unit, backup:
     LazyColumn(Modifier.fillMaxSize().testTag("data-protection-page"), contentPadding = SettingsPagePadding,
         verticalArrangement = SettingsSectionSpacing) {
         item { SettingsHeading("数据保护与恢复", "", back) }
-        item { SettingsPanel {
-            Text("文件与密钥检查", style = MaterialTheme.typography.titleMedium)
+        item { SettingsSummary {
+            Text("文件与密钥检查", style = MaterialTheme.typography.titleLarge)
             Text(if (identity.world == PrototypeWorld.SFW) "表世界 · 只读检查" else "里世界样本空间 · 只读检查",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (state.busy) { RequestLoading(); Text("正在检查") }

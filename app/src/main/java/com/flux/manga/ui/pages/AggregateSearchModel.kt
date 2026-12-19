@@ -9,7 +9,7 @@ import com.flux.manga.session.WorldSession
 import kotlinx.coroutines.*
 import java.time.Instant
 
-internal class AggregateSearchModel(app: Application, session: WorldSession, komgaId: String?) : ViewModel() {
+internal class AggregateSearchModel(private val app: Application, private val session: WorldSession, komgaId: String?) : ViewModel() {
     private val repository = AggregateSearchRepository(app, session, komgaId)
     val library = OnlineLibrary(app, session)
     private val blacklist = TagBlacklistFilter(app, session)
@@ -19,18 +19,43 @@ internal class AggregateSearchModel(app: Application, session: WorldSession, kom
         save = { source, query, state -> snapshots.getValue(source).saveFeed(query, state) }) { source, query, page ->
             blacklist.apply(com.flux.manga.data.ContentRequests.run(source, com.flux.manga.data.ContentPriority.DETAIL) { repository.search(source, query, page) })
         }
+    private val rankedSearches = mutableMapOf<RankingPeriod, AggregateSearchController>()
+    fun rankedSearchSources(period: RankingPeriod): List<String> = repository.sources.filter { supportsRankedSearch(it, period) }
+    fun unsupportedRankedSearchSources(period: RankingPeriod): List<String> = repository.sources.filterNot { supportsRankedSearch(it, period) }
+    fun rankedSearch(period: RankingPeriod): AggregateSearchController = rankedSearches.getOrPut(period) {
+        val periodSources = rankedSearchSources(period)
+        val periodSnapshots = periodSources.associateWith {
+            CatalogPageCache(app, session, "search-rank:${period.name}:$it", source = it)
+        }
+        AggregateSearchController(viewModelScope, periodSources, repository::isActive,
+            restore = { source, query -> periodSnapshots.getValue(source).feed(query) },
+            save = { source, query, state -> periodSnapshots.getValue(source).saveFeed(query, state) }) { source, query, page ->
+                blacklist.apply(com.flux.manga.data.ContentRequests.run(source, com.flux.manga.data.ContentPriority.DETAIL) {
+                    repository.search(source, query, page, ranking = period)
+                })
+            }
+    }
+    fun pause() {
+        search.pause()
+        rankedSearches.values.forEach { it.pause() }
+    }
     val historyScope = aggregateSearchScope(repository.sources)
 
     private val dateStore by lazy { OnlineBookInformationStore(WorldDataStore(app), session) }
     private val dateLoader by lazy { OnlineBookInformationLoader(app, session) }
     private val checkedCache = mutableSetOf<MangaKey>()
     private val attemptedDetails = mutableSetOf<MangaKey>()
+    private var lastBudgetQuery: String? = null
     private val dates = mutableStateMapOf<MangaKey, Instant>()
     val updateDates: Map<MangaKey, Instant> get() = dates.toMap()
 
     /** Only date sort asks for extra data. Copy/Baozi search lists omit dates, so
      * use their existing detail loader for a small number of top matches. */
-    suspend fun loadUpdateDates(cards: List<MangaCard>) {
+    suspend fun loadUpdateDates(query: String, cards: List<MangaCard>) {
+        if (lastBudgetQuery != query) {
+            attemptedDetails.clear()
+            lastBudgetQuery = query
+        }
         val eligible = cards.filter { card ->
             val source = card.key.sourceId
             !source.startsWith("komga-") && !isEhSource(source) && !isExSource(source) && searchUpdateTime(card) == null

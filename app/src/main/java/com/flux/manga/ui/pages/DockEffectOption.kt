@@ -16,6 +16,7 @@ internal enum class DockEffectOption(val label: String, val tag: String) {
     }
     fun supported(api: Int) = api >= 33 || (this != HIGHLIGHT && this != REFRACTION)
     fun enabled(value: DockEffects, api: Int = 33) = supported(api) &&
+        (!value.frostedLens || this == LOW || this == MOTION) &&
         (!value.lowEffects || this == LOW || this == MOTION || this == TINT)
     fun changed(value: DockEffects, checked: Boolean, api: Int = 33): DockEffects {
         if (!enabled(value, api)) return value
@@ -28,6 +29,7 @@ internal enum class DockEffectOption(val label: String, val tag: String) {
     }
     fun description(value: DockEffects, api: Int = 33): String {
         if (!supported(api)) return "需要 Android 13 或更高版本；基础外观仍可使用。"
+        if (value.frostedLens && this != LOW && this != MOTION) return "纯净悬浮样式下不使用玻璃特效，切换回液态玻璃后自动恢复。"
         if (value.lowEffects && !enabled(value, api)) return "低效果下暂停，已保留原选择。"
         return when (this) {
         LOW -> "使用不透明底色，暂停背景处理与增强材质；关闭后恢复原效果选择。"
@@ -36,16 +38,16 @@ internal enum class DockEffectOption(val label: String, val tag: String) {
         BLUR -> when {
             value.lowEffects -> "低效果下暂停，已保留原选择。"
             !value.sampling -> "需开启背景采样才生效；当前只保留选择。"
-            else -> "模糊底栏背景，文字与漫画保持清晰。"
+            else -> "轻度模糊底栏背景（8dp），文字与漫画保持清晰。"
         }
         TINT -> "为底栏添加轻微主题色。"
         FUSION -> if (api >= 33) "为功能舱与固定切换键使用平滑材质轮廓；不改变位置或点击区域。"
             else "通过柔化遮罩连接靠近的形状；不改变点击区域。"
         HIGHLIGHT -> "沿共同轮廓增加方向高光，不拉伸文字与图标。"
         REFRACTION -> if (!value.sampling) "需开启背景采样才生效；当前只保留选择。"
-            else "轻微弯曲底栏边缘的背景，正文与前景保持清晰。"
+            else "沿底栏边缘与水滴透镜产生折射光效，正文与前景保持清晰。"
         SATURATION -> if (!value.sampling) "需开启背景采样才生效；当前只保留选择。"
-            else "背景饱和度 1.35 倍、亮度 1.05 倍，可独立于模糊开启。"
+            else "背景饱和度 1.50 倍、亮度 1.04 倍，可独立于模糊开启。"
         }
     }
 }

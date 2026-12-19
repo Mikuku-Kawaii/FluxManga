@@ -1,25 +1,28 @@
 package com.flux.manga.ui.pages
 
-import com.flux.manga.R
-
-import com.flux.manga.ui.LucideIcon
-
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import com.flux.manga.R
 import com.flux.manga.core.SourceContinuation
+import com.flux.manga.ui.LucideIcon
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun CompactFeedFeedback(controller: AggregateSearchController, state: AggregateSearchState, feeds: List<ResultFeed>, sources: () -> Unit,
-    showAction: Boolean = true, loadingLabel: String = "正在加载…", retainedLabel: String? = null, cancelSource: String? = null) {
-    val issues = feeds.filter { state.results[it.id]?.let { r -> r.error != null || r.appendError != null || r.notice != null || r.unsupported } == true }
+    showAction: Boolean = true, loadingLabel: String = "正在加载…", retainedLabel: String? = null, cancelSource: String? = null,
+    onOpenStatus: (() -> Unit)? = null) {
+    var showStatus by remember(controller) { mutableStateOf(false) }
+    if (showStatus) MixedSourceStatusDialog(controller, state, feeds, sources, { showStatus = false })
+    val issues = feeds.filter { state.results[it.id]?.hasIssue == true }
     if (issues.isNotEmpty()) {
         val failed = issues.filter { state.results[it.id]?.let { r -> r.error != null || r.appendError != null } == true }.distinctBy { it.sourceId }.size
         val interrupted = issues.filter { state.results[it.id]?.notice != null }.distinctBy { it.sourceId }.size
@@ -30,33 +33,19 @@ internal fun CompactFeedFeedback(controller: AggregateSearchController, state: A
             "$unsupported 个图源不支持此查询".takeIf { unsupported > 0 },
             retainedLabel?.takeIf { issues.any { feed -> state.results[feed.id]?.let { it.error != null && it.cards.isNotEmpty() } == true } },
         ).joinToString(" · ")
-        @Composable fun Summary(modifier: Modifier = Modifier) {
-            Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                RequestFeedback(summary, style = MaterialTheme.typography.bodySmall,
-                    color = if (failed > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, failure = failed > 0)
-                if (issues.size == 1) (state.results[issues.first().id]?.let { it.error ?: it.appendError ?: it.notice })?.let {
-                    RequestFeedback(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        failure = failed > 0)
-                }
-            }
-        }
-        if (showAction) ReferenceActionRow(text = { Summary(it) }, actions = { CompactFeedAction(controller, state, feeds, sources) })
-        else Summary()
-    }
-    if (state.busy) {
-        ReferenceActionRow(text = { modifier ->
-            Text(loadingLabel, modifier, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }, actions = { TextButton({ controller.cancel(cancelSource) }) { Text("停止加载") } })
+        ToastEffect(summary, if (failed > 0) NoticeTone.ERROR else NoticeTone.INFO, busy = state.busy,
+            actionLabel = if (showAction) "查看详情" else null,
+            onAction = onOpenStatus ?: { showStatus = true })
     }
 }
 
 @Composable
 internal fun CompactFeedAction(controller: AggregateSearchController, state: AggregateSearchState, feeds: List<ResultFeed>, sources: () -> Unit) {
-    val issues = feeds.mapNotNull { state.results[it.id] }.filter { it.error != null || it.appendError != null || it.notice != null || it.unsupported }
-    var expanded by remember { mutableStateOf(false) }
-    if (issues.isNotEmpty()) TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-        Text(if (issues.any { it.error != null || it.appendError != null || it.notice != null }) "详情与重试" else "查看详情")
+    val showStatusAction = feeds.any { state.results[it.id]?.let { r -> r.hasIssue || r.busy } == true }
+    var expanded by remember(controller) { mutableStateOf(false) }
+    if (showStatusAction) IconButton(onClick = { expanded = true }, modifier = Modifier.size(42.dp)
+        .semantics { contentDescription = "查看来源状态与重试" }) {
+        LucideIcon(R.drawable.lucide_info, Modifier.size(17.dp), ReadingSurfaceStyle.muted)
     }
     if (expanded) MixedSourceStatusDialog(controller, state, feeds, sources, { expanded = false })
 }
@@ -91,9 +80,11 @@ internal fun resultFeedComplete(result: DiscoveryFeedState) = result.loaded && !
     !result.unsupported && result.error == null && result.appendError == null && result.notice == null &&
     result.next !is SourceContinuation.Next
 
-internal fun hasMixedFeedback(state: AggregateSearchState) = state.busy || state.results.values.any {
-    it.error != null || it.appendError != null || it.notice != null || it.unsupported
-}
+internal val DiscoveryFeedState.hasIssue get() = error != null || appendError != null || notice != null || unsupported
+
+internal fun hasMixedFeedback(state: AggregateSearchState) = state.busy || state.results.values.any { it.hasIssue }
+
+internal fun AggregateSearchState.pending(feeds: List<ResultFeed>) = feeds.any { results[it.id]?.attempted != true }
 
 private fun resumeNextPage(result: DiscoveryFeedState) = result.appendError != null ||
     (result.notice != null && result.loaded && result.error == null && result.next is SourceContinuation.Next)
@@ -102,13 +93,12 @@ private fun resumeNextPage(result: DiscoveryFeedState) = result.appendError != n
 internal fun ResultSourceFilter(feeds: List<ResultFeed>, selected: String?, count: Int, select: (String?) -> Unit) {
     val choices = feeds.distinctBy { it.sourceId }
     ReferenceActionRow(text = { modifier ->
-        Text("已显示 $count 部", modifier.padding(vertical = 8.dp),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(modifier.padding(vertical = 4.dp)) { MixedResultCount(count) }
     }, actions = {
         if (choices.size > 1) ResultSourceMenu(choices, selected, select)
         else choices.firstOrNull()?.let {
-            Text(it.title, Modifier.padding(vertical = 14.dp), style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(it.title, Modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.labelMedium,
+                color = ReadingSurfaceStyle.muted)
         }
     })
 }
@@ -120,17 +110,14 @@ internal fun ResultSourceMenu(choices: List<ResultFeed>, selected: String?, sele
     val current = choices.firstOrNull { it.sourceId == selected }
     val label = current?.title ?: "全部来源"
     Box {
-        TextButton(onClick = { expanded = true }, shape = MaterialTheme.shapes.small, modifier = Modifier.heightIn(min = 48.dp)
-            .testTag("result-source-filter").semantics { stateDescription = label }) {
-            Text(label)
-            LucideIcon(R.drawable.lucide_chevron_down, Modifier.size(16.dp))
-        }
-        DropdownMenu(expanded, { expanded = false }) {
-            DropdownMenuItem(text = { Text("全部来源") }, onClick = { expanded = false; select(null) },
-                modifier = Modifier.semantics { this.selected = current == null })
+        MenuTrigger(label, expanded, { expanded = true },
+            Modifier.testTag("result-source-filter").semantics { stateDescription = label })
+        PageMenu(expanded, { expanded = false }) {
+            PageMenuItem(text = { Text("全部来源") }, onClick = { expanded = false; select(null) },
+                checked = current == null)
             choices.forEach { choice ->
-                DropdownMenuItem(text = { Text(choice.title) }, onClick = { expanded = false; select(choice.sourceId) },
-                    modifier = Modifier.semantics { this.selected = current?.sourceId == choice.sourceId })
+                PageMenuItem(text = { Text(choice.title) }, onClick = { expanded = false; select(choice.sourceId) },
+                    checked = current?.sourceId == choice.sourceId)
             }
         }
     }
@@ -138,8 +125,7 @@ internal fun ResultSourceMenu(choices: List<ResultFeed>, selected: String?, sele
 
 @Composable
 internal fun MixedResultCount(count: Int) {
-    Text("已显示 $count 部", Modifier.padding(vertical = 8.dp),
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("已显示 $count 部", style = MaterialTheme.typography.labelMedium, color = ReadingSurfaceStyle.muted)
 }
 
 @Composable
@@ -148,11 +134,11 @@ internal fun ResultActionsMenu(sources: () -> Unit, help: String, sourceStatus: 
     var showHelp by rememberSaveable { mutableStateOf(false) }
     Box {
         ReferenceActionsButton("结果操作", { expanded = true })
-        DropdownMenu(expanded, { expanded = false }) {
-            if (sourceStatus != null) DropdownMenuItem(text = { Text("来源状态") },
+        PageMenu(expanded, { expanded = false }) {
+            if (sourceStatus != null) PageMenuItem(text = { Text("来源状态") },
                 onClick = { expanded = false; sourceStatus() })
-            DropdownMenuItem(text = { Text("图源设置") }, onClick = { expanded = false; sources() })
-            DropdownMenuItem(text = { Text("结果说明") }, onClick = { expanded = false; showHelp = true })
+            PageMenuItem(text = { Text("图源设置") }, onClick = { expanded = false; sources() })
+            PageMenuItem(text = { Text("结果说明") }, onClick = { expanded = false; showHelp = true })
         }
     }
     if (showHelp) ReferenceDialog(onDismissRequest = { showHelp = false }, title = { Text("结果说明") },
@@ -161,30 +147,32 @@ internal fun ResultActionsMenu(sources: () -> Unit, help: String, sourceStatus: 
 }
 
 @Composable
-internal fun MixedRequestControls(controller: AggregateSearchController, state: AggregateSearchState,
-    feeds: List<ResultFeed> = controller.sources.map { ResultFeed(it, it) }, cancelSource: String? = null) {
-    if (state.busy) {
-        RequestLoading()
-        TextButton(onClick = { controller.cancel(cancelSource) }) { Text(if (cancelSource == null) "取消全部请求" else "取消加载") }
-    }
+private fun MixedRequestControls(controller: AggregateSearchController, state: AggregateSearchState, feeds: List<ResultFeed>) {
     feeds.forEach { feed ->
         val result = state.results[feed.id] ?: return@forEach
-        val title = resultFeedTitle(feed, feeds)
-        val error = result.error ?: result.appendError
-        if (error != null) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            RequestFeedback("$title：$error", color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            TextButton(onClick = feedbackAttempt({ if (resumeNextPage(result)) controller.more(feed.id) else controller.refresh(feed.id) }),
-                enabled = !result.busy, shape = MaterialTheme.shapes.small) { Text("重试$title") }
-            if (feed.sourceId == com.flux.manga.data.BaoziEndpoint.SOURCE_ID) BaoziBrowserHelp()
+        if (!result.unsupported && result.hasIssue) {
+            val resume = resumeNextPage(result)
+            val label = if (result.notice != null && resume) "继续加载" else "重试"
+            TextButton(onClick = feedbackAttempt({ if (resume) controller.more(feed.id) else controller.refresh(feed.id) })) {
+                Text("$label${resultFeedTitle(feed, feeds)}")
+            }
+            if (feed.sourceId == com.flux.manga.data.BaoziEndpoint.SOURCE_ID && result.error != null) BaoziBrowserHelp()
         }
-        result.notice?.let {
-            Text("$title：$it", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            TextButton(onClick = feedbackAttempt({ if (resumeNextPage(result)) controller.more(feed.id) else controller.refresh(feed.id) }),
-                enabled = !result.busy, shape = MaterialTheme.shapes.small) { Text(if (resumeNextPage(result)) "继续加载$title" else "重新请求$title") }
+    }
+}
+
+@Composable
+internal fun FeedPaginationFooter(busy: Boolean, complete: Boolean, retry: (() -> Unit)? = null,
+    retryLabel: String = "重试", retryModifier: Modifier = Modifier) {
+    Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+        when {
+            busy -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (LocalReferenceMotionEnabled.current) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                Text("加载中…", style = MaterialTheme.typography.bodySmall, color = ReadingSurfaceStyle.muted)
+            }
+            retry != null -> TextButton(onClick = feedbackAttempt(retry), modifier = retryModifier) { Text(retryLabel) }
+            complete -> Text("已显示全部结果", style = MaterialTheme.typography.bodySmall, color = ReadingSurfaceStyle.muted)
         }
-        if (result.unsupported) Text("$title 不支持此查询", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -199,25 +187,31 @@ internal fun MixedPagination(controller: AggregateSearchController, state: Aggre
             !result.busy && !result.unsupported && result.error == null && result.appendError == null &&
             result.notice == null && result.next is SourceContinuation.Next) { controller.more(feed.id) }
     } }
-    if (feeds.any { state.results[it.id]?.busy == true }) RequestLoading()
-    else if (feeds.isNotEmpty() && feeds.all { state.results[it.id]?.let(::resultFeedComplete) == true } &&
-        feeds.any { state.results[it.id]?.cards?.isNotEmpty() == true }) {
-        Text("已显示全部结果", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    } else Spacer(Modifier.height(8.dp))
+    val results = feeds.mapNotNull { state.results[it.id] }
+    val hasCards = results.any { it.cards.isNotEmpty() }
+    val failed = feeds.filter { feed -> state.results[feed.id]?.let { it.error != null || it.appendError != null } == true }
+    FeedPaginationFooter(
+        busy = results.any { it.busy },
+        complete = hasCards && results.size == feeds.size && results.all(::resultFeedComplete),
+        retry = if (hasCards && failed.isNotEmpty()) ({
+            failed.forEach { feed ->
+                if (state.results[feed.id]?.appendError != null) controller.more(feed.id)
+                else controller.refresh(feed.id)
+            }
+        }) else null,
+    )
 }
 
 @Composable
-internal fun MixedResultEmpty(feeds: List<ResultFeed>, state: AggregateSearchState, count: Int,
-    filtered: Boolean, clear: () -> Unit, emptyText: String) {
-    if (count != 0) return
+internal fun MixedResultEmpty(controller: AggregateSearchController, feeds: List<ResultFeed>, state: AggregateSearchState,
+    columns: Int, filtered: Boolean, clear: () -> Unit, emptyText: String) {
     val results = feeds.mapNotNull { state.results[it.id] }
-    if (feeds.isNotEmpty() && (results.size < feeds.size || results.any { it.busy })) {
-        ReadLayoutPlaceholder()
+    if (state.busy || state.pending(feeds)) {
+        ReadLayoutPlaceholder(detail = false, columns = columns)
         return
     }
     val message = when {
         feeds.isEmpty() -> "当前没有启用可用图源，可在图源管理中开启或配置"
-        results.size < feeds.size || results.any { it.busy } -> "正在读取作品…"
         results.any { it.error != null || it.appendError != null } ->
             if (results.any { it.loaded && it.error == null && it.appendError == null })
                 "部分图源加载失败，其余图源暂无匹配作品"
@@ -230,6 +224,7 @@ internal fun MixedResultEmpty(feeds: List<ResultFeed>, state: AggregateSearchSta
         else -> "尚未读取作品"
     }
     ReferenceEmptyState(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+        MixedRequestControls(controller, state, feeds)
         if (filtered) TextButton(onClick = clear) { Text("查看全部来源") }
     }
 }
@@ -237,11 +232,14 @@ internal fun MixedResultEmpty(feeds: List<ResultFeed>, state: AggregateSearchSta
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MixedSourceStatusDialog(controller: AggregateSearchController, state: AggregateSearchState,
-    feeds: List<ResultFeed>, sources: () -> Unit, dismiss: () -> Unit) {
+    feeds: List<ResultFeed>, sources: () -> Unit, dismiss: () -> Unit, note: String? = null) {
     ReferenceDialog(onDismissRequest = dismiss, title = { Text("来源状态") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("按来源筛选，下拉刷新，滑到底部自动加载更多。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            note?.takeIf(String::isNotBlank)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = ReadingSurfaceStyle.muted)
+            }
             if (feeds.isEmpty()) Text("暂无可用来源")
             feeds.forEach { feed ->
                 val result = state.results[feed.id]

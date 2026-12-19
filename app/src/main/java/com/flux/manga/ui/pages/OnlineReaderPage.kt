@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -135,6 +136,12 @@ internal class OnlineReaderModel(app: Application, val session: WorldSession, pr
         "$previewPrefix:${key.chapter.length}:${key.chapter}${key.page.length}:${key.page}:${key.width}:${key.top}:${key.bottom}")
     private fun activeEpoch(): Long? = session.state.value.let {
         if (it.foreground && repository.isActive()) it.visibilityEpoch else null
+    }
+    suspend fun cachedBookTitle(): String? {
+        if (syntheticPrivate) return null
+        val epoch = activeEpoch() ?: return null
+        val title = readDisplayCache { bookInformation.read(sourceId, mangaKey.mangaId)?.title }
+        return title?.takeIf { it.isNotBlank() && activeEpoch() == epoch }
     }
     private val images = ReaderTileImages(viewModelScope, previewFiles, ::previewKey, ::activeEpoch) { failure ->
         if (failure is ReaderStorageFullException) prefetchFailed(failure)
@@ -758,10 +765,16 @@ internal fun OnlineReaderPage(session: WorldSession, sourceId: String, mangaId: 
     }
     var tools by remember { mutableStateOf(false) }
     val chrome = state.pages.isNotEmpty() && (tools || state.error != null)
-    ReaderImmersive(chrome || tool != null || chaptersOpen)
-    LaunchedEffect(state.saveError, state.boundaryMessage, state.cacheNotice) {
-        if (state.saveError != null || state.boundaryMessage != null || state.cacheNotice != null) tools = true
+    var bookTitle by remember(model, sessionState.visibilityEpoch) { mutableStateOf<String?>(null) }
+    LaunchedEffect(chrome, model, sessionState.visibilityEpoch) {
+        if (chrome && sessionState.foreground && bookTitle == null) bookTitle = model.cachedBookTitle()
     }
+    ReaderImmersive(chrome || tool != null || chaptersOpen)
+    LaunchedEffect(state.saveError) { if (state.saveError != null) tools = true }
+    ToastEffect(state.boundaryMessage, NoticeTone.INFO)
+    ToastEffect(state.cacheNotice, NoticeTone.ERROR,
+        actionLabel = if (state.storagePaused) "重试预加载" else null,
+        onAction = if (state.storagePaused) model::retryStorage else null)
     val currentChapter = state.pages.getOrNull(state.index)?.chapterId.orEmpty()
     val chapterStart = remember(state.pages, currentChapter) { state.pages.indexOfFirst { it.chapterId == currentChapter }.coerceAtLeast(0) }
     val chapterCount = remember(state.pages, currentChapter) { state.pages.count { it.chapterId == currentChapter } }
@@ -800,42 +813,54 @@ internal fun OnlineReaderPage(session: WorldSession, sourceId: String, mangaId: 
                         spread, nearbyOnly, sessionState.visibilityEpoch.takeIf { active && !state.storagePaused }, finish)
                 }
             }
-            if (state.nextRequested || (state.mode != ReadingMode.STRIP && state.pages.isNotEmpty() &&
-                    state.index >= state.pages.lastIndex - 1 && (state.nextError != null || state.nextBusy))) {
-                Surface(Modifier.align(Alignment.BottomCenter).padding(16.dp).navigationBarsPadding(),
-                    color = MaterialTheme.colorScheme.surface) {
+            val showNextStatus = state.nextRequested || (state.mode != ReadingMode.STRIP && state.pages.isNotEmpty() &&
+                state.index >= state.pages.lastIndex - 1 && (state.nextError != null || state.nextBusy))
+            if (showNextStatus || (chrome && state.saveError != null)) ReaderBottomNotices(chrome) {
+                if (showNextStatus) {
                     NextChapterStatus(state.nextError, options.continuous) { model.prefetchNext(options.continuous, retry = true) }
+                }
+                if (chrome && state.saveError != null) {
+                    ReaderSaveFeedback(state.saved, state.saveError, { model.flush() }, "online-reader-save", forceBack = back)
                 }
             }
             if (chrome) Column(Modifier.align(Alignment.TopCenter).referenceToolEntrance(fromTop = true)) {
-                ReaderTopBar(state.chapters.withChapterTitles().firstOrNull { it.id == currentChapter }?.title ?: if (offlineOnly) "离线阅读" else "在线阅读",
-                    state.mode, !state.loading && !leaving && state.pages.isNotEmpty(), leaving, leave, model::mode,
-                    { tool = it }, { tools = false }, chapters = openChapters)
-                Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = .96f)) {
-                    Column(Modifier.fillMaxWidth().heightIn(max = 180.dp)
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                        .verticalScroll(rememberScrollState())) {
-                        ReadingTimeFeedback(statistics)
-                        if (syntheticPrivate) Text("合成图片验证 · 独立测试进度 · 不连接图源", Modifier.padding(horizontal = 12.dp))
-                        if (state.loading) {
-                            RequestLoading()
-                            TextButton(onClick = model::cancel) { Text("取消加载") }
+                val chapter = remember(state.chapters, currentChapter) {
+                    val index = state.chapters.indexOfFirst { it.id == currentChapter }
+                    state.chapters.getOrNull(index)?.let { chapterTitle(it.title, it.ordinal.toInt().takeIf { n -> n > 0 } ?: (index + 1)) }
+                }
+                ReaderTopBar(bookTitle ?: chapter ?: if (offlineOnly) "离线阅读" else "在线阅读",
+                    state.mode, !state.loading && !leaving && state.pages.isNotEmpty(), leaving, leave, chapters = openChapters,
+                    chapter = chapter?.takeIf { bookTitle != null && it != bookTitle })
+                val statisticsError = statistics?.error?.collectAsState()?.value == true
+                if (syntheticPrivate || state.loading || state.error != null || state.storagePaused ||
+                    (readings != null && readingState.error != null) || statisticsError) {
+                    ReaderStatusPill(Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) {
+                        Column(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (statisticsError) ReadingTimeFeedback(statistics)
+                            if (syntheticPrivate) Text("合成图片验证 · 独立测试进度 · 不连接图源")
+                            if (state.loading) {
+                                RequestLoading()
+                                TextButton(onClick = model::cancel) { Text("取消加载") }
+                            }
+                            state.error?.let { message ->
+                                RequestFeedback(message, Modifier.padding(16.dp))
+                                TextButton(feedbackAttempt(model::retry)) { Text("重试") }
+                            }
+                            if (state.storagePaused) {
+                                Text("存储空间不足，已暂停预加载")
+                                TextButton(onClick = model::retryStorage) { Text("重试预加载") }
+                            }
+                            if (readings != null && readingState.error != null) ChapterReadingStatus(readingState, readings::refresh)
                         }
-                        state.boundaryMessage?.let { Text(it, Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
-                        state.error?.let { message -> RequestFeedback(message, Modifier.padding(16.dp)); TextButton(feedbackAttempt(model::retry)) { Text("重试") } }
-                        if (readings != null && readingState.error != null) ChapterReadingStatus(readingState, readings::refresh)
                     }
                 }
             }
-            if (chrome && state.pages.isNotEmpty()) Box(Modifier.align(Alignment.BottomCenter).referenceToolEntrance()) {
+            if (chrome) Box(Modifier.align(Alignment.BottomCenter).referenceToolEntrance()) {
                 ReaderSeekBar(currentChapter, state.index - chapterStart, chapterCount, !state.loading && !leaving, { model.position(chapterStart + it) },
                     previous = { model.advance(-1, options.continuous) }, next = { model.advance(1, options.continuous) },
                     canPrevious = state.index > 0 || options.continuous, canNext = state.index < state.pages.lastIndex || options.continuous,
-                    showPage = { tool = ReaderTool.PAGE }) {
-                    state.cacheNotice?.let { RequestFeedback(it, persistent = true) }
-                    if (state.storagePaused) TextButton(onClick = model::retryStorage) { Text("重试预加载") }
-                    if (!state.saved || state.saveError != null) ReaderSaveFeedback(state.saved, state.saveError, { model.flush() }, "online-reader-save", forceBack = back)
-                }
+                    showPage = { tool = ReaderTool.PAGE }, showTool = { tool = it }, hide = { tools = false })
             }
         }
         if (state.pages.isNotEmpty()) {
@@ -914,8 +939,8 @@ private fun OnlinePagedReader(model: OnlineReaderModel, state: OnlineReaderState
 }
 
 @Composable
-private fun NextChapterStatus(error: String?, continuous: Boolean, retry: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun NextChapterStatus(error: String?, continuous: Boolean, modifier: Modifier = Modifier, retry: () -> Unit) {
+    ReaderStatusPill(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
         if (error == null) Text(if (continuous) "正在准备下一话…" else "正在读取目录…")
         else {
             Text(error, color = MaterialTheme.colorScheme.error)
@@ -1100,8 +1125,8 @@ private fun OnlineStrip(model: OnlineReaderModel, state: OnlineReaderState, widt
         }
         if (state.atSeriesEnd) item("series-end") { ReaderSeriesEnd() }
         else if (!state.nextRequested && (state.nextBusy || state.nextError != null)) item("next-status") {
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                NextChapterStatus(state.nextError, options.continuous) { model.prefetchNext(options.continuous, retry = true) }
+            NextChapterStatus(state.nextError, options.continuous, Modifier.readerBottomClearance(LocalReaderChromeVisible.current)) {
+                model.prefetchNext(options.continuous, retry = true)
             }
         }
     }

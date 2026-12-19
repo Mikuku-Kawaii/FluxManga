@@ -105,12 +105,12 @@ internal fun VisitsPage(session: WorldSession, back: () -> Unit, open: (BrowseVi
             SettingsHeading("最近观看", "", { if (managing) managing = false else back() }, actions = {
                 Box {
                     ReferenceActionsButton("浏览记录操作", { menu = true })
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text(if (managing) "完成管理" else "管理记录") },
+                    PageMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        PageMenuItem(text = { Text(if (managing) "完成管理" else "管理记录") },
                             enabled = managing || state.items.isNotEmpty(), onClick = { menu = false; managing = !managing })
-                        DropdownMenuItem(text = { Text("清空浏览记录") }, enabled = !state.busy && state.items.isNotEmpty(),
+                        PageMenuItem(text = { Text("清空浏览记录") }, destructive = true, enabled = !state.busy && state.items.isNotEmpty(),
                             onClick = { menu = false; clear = true })
-                        DropdownMenuItem(text = { Text("记录说明") }, onClick = { menu = false; help = true })
+                        PageMenuItem(text = { Text("记录说明") }, onClick = { menu = false; help = true })
                     }
                 }
             })
@@ -203,7 +203,7 @@ internal fun SearchHistoryPanel(model: SearchHistoryModel, sourceId: String?, se
     var managing by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().testTag("online-search-history"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, verticalArrangement = Arrangement.Center) {
-            Text("搜索记录", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
+            Text("搜索记录", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).semantics { heading() })
             if (rows.isNotEmpty()) TextButton(onClick = { managing = !managing }) { Text(if (managing) "完成" else "管理") }
         }
         if (state.loading) Text("正在读取搜索记录…")
@@ -220,9 +220,9 @@ internal fun SearchHistoryPanel(model: SearchHistoryModel, sourceId: String?, se
                     invalid = sourceId == null || (!sourceId.startsWith("aggregate-v1:") && historySource(row.sourceId) != sourceId)
                     if (!invalid) search(row.query)
                 }), modifier = Modifier.heightIn(min = 48.dp),
-                    shape = MaterialTheme.shapes.small,
-                    colors = ButtonDefaults.textButtonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = MaterialTheme.colorScheme.onSurface)) { Text(row.query) }
+                    shape = ReadingSurfaceStyle.capsuleShape, border = ReadingSurfaceStyle.border,
+                    colors = ButtonDefaults.textButtonColors(containerColor = ReadingSurfaceStyle.card,
+                        contentColor = MaterialTheme.colorScheme.onSurface)) { Text(row.query, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
             }
         } else rows.forEach { row ->
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {

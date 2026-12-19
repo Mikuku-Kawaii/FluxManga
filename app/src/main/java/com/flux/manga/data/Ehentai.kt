@@ -170,19 +170,38 @@ internal class EhClient(private val session: WorldSession, val account: EhAccoun
         return EhPage(match.groupValues[2].toInt(), url)
     }
     private fun galleryUrl(id: String): String { require(ehId(id)); return "${site.base}g/${id.substringBefore('-')}/${id.substringAfter('-')}/" }
-    private fun cursor(raw: String, favorites: Boolean): String {
+    private fun cursor(raw: String, expectedPath: String): String {
         val uri = URI(raw)
         require(uri.scheme == "https" && uri.host == site.host && uri.userInfo == null && uri.fragment == null &&
-            uri.port in listOf(-1, 443) && uri.path == (if (favorites) "/favorites.php" else "/")) { "列表游标不属于当前来源" }
+            uri.port in listOf(-1, 443) && uri.path == expectedPath) { "列表游标不属于当前来源" }
         return raw
     }
     suspend fun browse(favorites: Boolean, query: String, folder: String, next: String?): EhBatch {
         if (favorites && account == null) throw IOException("云收藏需要登录")
         require(folder == "all" || folder in (0..9).map(Int::toString))
-        val url = next?.let { cursor(it, favorites) } ?: if (favorites) "${site.base}favorites.php?favcat=$folder&f_search=${encode(query)}" else "${site.base}?f_search=${encode(query)}"
-        val doc = document(url)
-        val containers = doc.select(".fp")
-        val folders = if (favorites) {
+        val url = if (favorites) "${site.base}favorites.php?favcat=$folder&f_search=${encode(query)}" else "${site.base}?f_search=${encode(query)}"
+        return listing(url, next)
+    }
+    suspend fun ranking(period: RankingPeriod, next: String?): EhBatch {
+        val url = when (site) {
+            GallerySite.EH -> when (period) {
+                RankingPeriod.DAY -> "${site.base}toplist.php?tl=15"
+                RankingPeriod.MONTH -> "${site.base}toplist.php?tl=13"
+                RankingPeriod.TOTAL -> "${site.base}toplist.php?tl=11"
+                RankingPeriod.WEEK -> throw SourceException.Unsupported(SourceOperation.RECOMMENDATIONS)
+            }
+            GallerySite.EX -> {
+                if (period != RankingPeriod.TOTAL) throw SourceException.Unsupported(SourceOperation.RECOMMENDATIONS)
+                "${site.base}popular"
+            }
+        }
+        return listing(url, next)
+    }
+    private suspend fun listing(firstUrl: String, next: String?): EhBatch {
+        val expectedPath = URI(firstUrl).path
+        val doc = document(next?.let { cursor(it, expectedPath) } ?: firstUrl)
+        val folders = if (expectedPath == "/favorites.php") {
+            val containers = doc.select(".fp")
             if (containers.size != 11) throw IOException("未能读取账号收藏分类，请检查登录状态")
             containers.take(10).mapIndexed { index, element -> EhFolder(index.toString(), element.children().getOrNull(2)?.text()?.takeIf(String::isNotBlank)
                 ?: throw IOException("收藏分类结构已变化")) }
@@ -201,7 +220,8 @@ internal class EhClient(private val session: WorldSession, val account: EhAccoun
         }
         val rows = titles.map { (id, title) -> EhBook(id, title, covers[id].orEmpty()) }
         if (rows.isEmpty() && table?.select("a[href*=/g/]")?.isNotEmpty() == true) throw IOException("作品标题解析失败，未导入任何记录")
-        fun link(selector: String) = doc.selectFirst(selector)?.takeIf { it.hasAttr("href") && it.attr("href").isNotBlank() }?.absUrl("href")?.let { cursor(it, favorites) }
+        fun link(selector: String) = doc.selectFirst(selector)?.takeIf { it.hasAttr("href") && it.attr("href").isNotBlank() }
+            ?.absUrl("href")?.let { cursor(it, expectedPath) }
         return EhBatch(rows, link("#unext") ?: link(".ptt tr:first-child td:last-child a[href]"),
             link("#uprev") ?: link(".ptt tr:first-child td:first-child a[href]"), folders)
     }

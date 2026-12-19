@@ -1,6 +1,8 @@
 package com.flux.manga.data
 
 import android.content.Context
+import com.flux.manga.core.SourceException
+import com.flux.manga.core.SourceOperation
 import com.flux.manga.core.SourcePageRequest
 import com.flux.manga.session.WorldSession
 import com.flux.manga.ui.navigation.PrototypeWorld
@@ -17,21 +19,24 @@ internal class AggregateSearchRepository(private val context: Context, private v
     val sources = aggregateSearchSources(identity.world, komgaId).filter(SourceSelection(context, identity.world)::enabled)
     private val komga = komgaId?.let { KomgaAccess(context, session, it) }
     fun isActive() = session.accepts(identity)
-    suspend fun search(source: String, query: String, page: SourcePageRequest): SourceCardPage {
+    private suspend fun ensureSession() {
         currentCoroutineContext().ensureActive()
         if (!isActive()) throw CancellationException("Expired search session")
+    }
+    suspend fun search(source: String, query: String, page: SourcePageRequest, ranking: RankingPeriod? = null): SourceCardPage {
+        ensureSession()
+        if (ranking != null && !supportsRankedSearch(source, ranking)) throw SourceException.Unsupported(SourceOperation.SEARCH)
         val author = authorSearchName(query)
         val keyword = author ?: query
-        if (privateCatalog != null) {
+        val result = if (privateCatalog != null) {
             val privateQuery = if (author != null && (source == EH_SOURCE || source == PrivateCatalog.EX))
                 "artist:\"${author.replace("\"", "")}\"" else keyword
-            return privateCatalog.load(source, privateQuery, page)
-        }
-        val result = if (isPublicWebSource(source)) {
-            session.publicWebSources.client(source).search(keyword, page)
+            privateCatalog.load(source, privateQuery, page, ranking = ranking)
+        } else if (isPublicWebSource(source)) {
+            session.publicWebSources.client(source).search(keyword, page, ranking = ranking)
         } else if (source == BaoziEndpoint.SOURCE_ID) {
             val client = withContext(Dispatchers.IO) { session.baoziSources.client(context) }
-            client.source.search(keyword, page)
+            client.source.search(keyword, page, ranking = ranking)
         } else if (source == CopyMangaEndpoint.SOURCE_ID) {
             val client = withContext(Dispatchers.IO) { session.copyMangaSources.client() }
             client.search(query, page)
@@ -40,8 +45,22 @@ internal class AggregateSearchRepository(private val context: Context, private v
             require(source == access.sourceId)
             access.client().search(keyword, page)
         }
-        currentCoroutineContext().ensureActive()
-        if (!isActive()) throw CancellationException("Expired search session")
+        ensureSession()
+        return result
+    }
+
+    suspend fun ranking(source: String, period: RankingPeriod, page: SourcePageRequest): SourceCardPage {
+        val result = withContext(Dispatchers.IO) {
+            if (!isActive() || source !in rankingSources(identity.world, period))
+                throw SourceException.Unsupported(SourceOperation.RECOMMENDATIONS)
+            when {
+                privateCatalog != null -> privateCatalog.loadRanking(source, period, page)
+                source == CopyMangaEndpoint.SOURCE_ID -> session.copyMangaSources.client().ranks(period, page)
+                source == BaoziEndpoint.SOURCE_ID -> session.baoziSources.client(context).source.ranking(period, page)
+                else -> session.publicWebSources.client(source).ranking(period, page)
+            }
+        }
+        ensureSession()
         return result
     }
 }

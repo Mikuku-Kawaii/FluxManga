@@ -37,6 +37,7 @@ internal class PreloadedPages(private val app: Application, private val session:
     private var dictionary: GalleryTagsModel? = null
     private var recentVisits: VisitsModel? = null
     val visibleSearches = mutableSetOf<AggregateSearchModel>()
+    val visibleRankings = mutableSetOf<MixedRankingModel>()
     private val coverWarmers = mutableMapOf<MixedDiscoveryModel, Job>()
     private var running = false
     private var selectionFingerprint = com.flux.manga.data.SourceSelection(app, identity.world).fingerprint()
@@ -143,7 +144,8 @@ internal class PreloadedPages(private val app: Application, private val session:
         privateDirectory?.leave()
         dictionary?.stop() // Existing privacy boundary: no retained tag index in background.
         recentVisits?.leave()
-        visibleSearches.forEach { it.search.pause() }
+        visibleSearches.forEach { it.pause() }
+        visibleRankings.forEach { it.pause() }
     }
 
     fun localDataChanged() {

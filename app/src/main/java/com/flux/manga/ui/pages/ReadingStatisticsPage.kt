@@ -3,6 +3,7 @@ package com.flux.manga.ui.pages
 import android.app.Application
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -14,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
@@ -99,8 +101,8 @@ internal fun ReadingStatisticsPage(session: WorldSession, back: () -> Unit) {
         item { SettingsHeading("阅读统计", "", leave, actions = {
             Box {
                 ReferenceActionsButton("统计操作", { menu = true })
-                DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(text = { Text("统计说明") }, onClick = { menu = false; help = true })
+                PageMenu(menu, { menu = false }) {
+                    PageMenuItem(text = { Text("统计说明") }, onClick = { menu = false; help = true })
                 }
             }
         }) }
@@ -122,13 +124,32 @@ internal fun ReadingStatisticsPage(session: WorldSession, back: () -> Unit) {
             SettingsTextButton(onClick = feedbackAttempt({ model.refresh() }), enabled = !state.loading) { Text("重试") }
         } } }
         snapshot?.let { result ->
-            item { SettingsPanel {
-                Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("累计阅读", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Text(readingDuration(result.total.durationMs), style = MaterialTheme.typography.headlineLarge)
-                    Text("${result.total.days} 个阅读日 · ${result.total.books} 部作品", style = MaterialTheme.typography.bodyMedium)
-                    Text((if (session.identity.value.world == PrototypeWorld.SFW) "表世界" else "里世界") + " · 所选范围的前台正文阅读时长",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            item("statistics-summary") { SettingsSummary {
+                Text(if (session.identity.value.world == PrototypeWorld.SFW) "表世界 · 累计阅读" else "里世界 · 累计阅读",
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(readingDuration(result.total.durationMs), style = MaterialTheme.typography.headlineLarge)
+                Text("${result.total.days} 个阅读日  ·  ${result.total.books} 部作品", style = MaterialTheme.typography.bodyMedium)
+                if (state.filter.day == null && result.days.size > 1) BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val labelSize = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.fontSize.toDp() }
+                    val slots = (maxWidth / maxOf(48.dp, labelSize * 3.5f)).toInt().coerceIn(1, 7)
+                    val days = result.days.take(slots).sortedBy { it.day }
+                    val maximum = days.maxOf { it.durationMs }.coerceAtLeast(1L)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("最近 ${days.size} 个阅读日", style = MaterialTheme.typography.bodySmall, color = ReadingSurfaceStyle.muted)
+                        Row(Modifier.fillMaxWidth()) {
+                            days.forEach { row ->
+                                Column(Modifier.weight(1f).clickable(role = Role.Button, onClickLabel = "查看当日统计") { model.day(row.day) }
+                                    .semantics { contentDescription = "${row.day}，${readingDuration(row.durationMs)}" },
+                                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(Modifier.height(54.dp), contentAlignment = Alignment.BottomCenter) {
+                                        Spacer(Modifier.width(14.dp).fillMaxHeight(row.durationMs.toFloat() / maximum)
+                                            .background(MaterialTheme.colorScheme.primary, ReadingSurfaceStyle.capsuleShape))
+                                    }
+                                    Text(row.day.takeLast(5).replace('-', '/'), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
                 }
             } }
             item { FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -169,7 +190,7 @@ private fun StatisticsRow(title: String, summary: String, detail: String?, open:
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
-                Text(summary, style = MaterialTheme.typography.bodyMedium)
+                Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                 detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             if (open != null) SettingsChevron()

@@ -41,7 +41,7 @@ internal fun OnlineShelfItem.shelfBook() = ShelfBook(MangaKey(PrototypeWorld.SFW
 internal fun recentReadable(books: List<ShelfBook>): List<ShelfBook> =
     books.asSequence().filter { it.available && it.validProgress }
         .sortedWith(compareByDescending<ShelfBook> { it.readAt ?: 0L }.thenByDescending { it.stableKey })
-        .distinctBy { it.stableKey }.take(3).toList()
+        .distinctBy { it.stableKey }.take(6).toList()
 
 internal fun latestReadable(books: List<ShelfBook>) = recentReadable(books).firstOrNull()
 internal val ShelfBook.sourceFilterKey get() = "${if (online) "online" else "local"}:${key.sourceId}"
@@ -69,8 +69,18 @@ internal fun shelfResults(books: List<ShelfBook>, favoritesOnly: Boolean, histor
         .sortedWith(order)
 }
 
-internal fun shelfColumns(widthDp: Float, fontScale: Float, layout: ShelfLayout): Int =
-    if (layout == ShelfLayout.LIST) 1 else ((widthDp - 44f + 12f) / (100f * fontScale.coerceAtLeast(1f) + 12f)).toInt().coerceIn(1, 6)
+internal fun shelfColumns(widthDp: Float, fontScale: Float, layout: ShelfLayout): Int {
+    if (layout == ShelfLayout.LIST) return 1
+    val scale = fontScale.coerceAtLeast(1f)
+    val minimum = when {
+        scale >= 2f -> 196f
+        scale >= 1.35f -> 142f
+        else -> 100f
+    }
+    val maximum = if (widthDp < 600f) 3 else if (widthDp < 840f) 4 else 6
+    return ((widthDp - 32f + 10f) / (minimum + 10f)).toInt().coerceIn(1, maximum)
+}
+
 internal fun shelfPreferenceKey(world: PrototypeWorld, field: String) = "${world.name}.$field"
 
 internal enum class ShelfDownloadFilter(val label: String) { ALL("全部下载状态"), SAVED("有已下载章节"), PENDING("下载待完成") }

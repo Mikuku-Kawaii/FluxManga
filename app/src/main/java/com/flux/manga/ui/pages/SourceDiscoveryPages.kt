@@ -32,16 +32,17 @@ internal fun discoveryModel(session: WorldSession): SourceDiscoveryModel {
 @Composable
 internal fun SourceDiscoveryPage(session: WorldSession, tags: Boolean, bottomClearance: Dp,
     search: () -> Unit, sources: () -> Unit, settings: () -> Unit,
-    switchError: String?, section: (DiscoverySection) -> Unit, visit: (BrowseVisit) -> Unit, openBook: (String, String) -> Unit, openTag: (String, String) -> Unit, openTags: (String, List<com.flux.manga.ui.navigation.TagTarget>) -> Unit, reportScroll: (LazyListState) -> Unit) {
+    switchError: String?, section: (DiscoverySection) -> Unit, visit: (BrowseVisit) -> Unit, openBook: (String, String) -> Unit, openTag: (String, String) -> Unit, openTags: (String, List<com.flux.manga.ui.navigation.TagTarget>) -> Unit,
+    openRankings: (com.flux.manga.data.RankingPeriod) -> Unit = {}, reportScroll: (LazyListState) -> Unit) {
     val model = discoveryModel(session)
     val state by model.state.collectAsStateWithLifecycle()
     val identity by session.identity.collectAsStateWithLifecycle()
     if (tags && identity.world == PrototypeWorld.SFW) {
-        UnifiedTagsPage(session, state, bottomClearance, settings, openTags, reportScroll, switchError, model::refresh)
+        UnifiedTagsPage(session, state, bottomClearance, settings, openTags, reportScroll, switchError, model::refresh, openRankings)
         return
     }
     if (tags) {
-        PrivateTagsPage(session, bottomClearance, settings, sources, search, reportScroll, openTags)
+        PrivateTagsPage(session, bottomClearance, settings, sources, search, reportScroll, openTags, openRankings)
         return
     }
     DiscoveryHomeShowcase(session, model, state, bottomClearance, search, sources, settings, switchError,

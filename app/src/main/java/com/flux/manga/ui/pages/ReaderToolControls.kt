@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -23,7 +24,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.flux.manga.data.ReadingMode
-import com.flux.manga.data.description
 import com.flux.manga.core.SourceContinuation
 import kotlinx.coroutines.launch
 
@@ -31,15 +31,17 @@ internal enum class ReaderTool { MODE, PAGE, OPTIONS }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ReaderSaveFeedback(saved: Boolean, error: String?, retry: () -> Unit,
+internal fun ReaderSaveFeedback(@Suppress("UNUSED_PARAMETER") saved: Boolean, error: String?, retry: () -> Unit,
     tag: String, forceBack: (() -> Unit)? = null) {
-    if (saved && error == null) return
-    RequestFeedback(error ?: "正在保存进度…", Modifier.testTag(tag)
-        .semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall,
-        color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, failure = error != null)
-    if (error != null) FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = feedbackAttempt(retry)) { Text("重试保存") }
-        if (forceBack != null) TextButton(onClick = forceBack, shape = MaterialTheme.shapes.small) { Text("仍然返回（本次进度可能丢失）") }
+    if (error == null) return
+    ToastEffect(error, NoticeTone.ERROR, actionLabel = "重试保存", onAction = retry)
+    ReaderStatusPill(Modifier.testTag(tag).semantics { liveRegion = LiveRegionMode.Polite }) {
+        Text(error, style = MaterialTheme.typography.bodySmall)
+        FlowRow(itemVerticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            TextButton(onClick = feedbackAttempt(retry)) { Text("重试保存") }
+            if (forceBack != null) TextButton(onClick = forceBack) { Text("仍然返回（本次进度可能丢失）") }
+        }
     }
 }
 
@@ -122,9 +124,9 @@ internal fun ReaderToolDialog(tool: ReaderTool, identity: String, page: Int, tot
                         Text("仅调整当前作品，保留阅读位置。", style = MaterialTheme.typography.bodySmall)
                         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             ReadingMode.entries.forEach { value ->
-                                SettingsChoiceRow(value.label, mode == value, { selectMode(value); close() },
+                                ReadingModeOption(value, mode == value, { selectMode(value); close() },
                                     Modifier.testTag(if (online) "online-reader-mode-${value.name}" else "reader-mode-${value.name}"),
-                                    value.description, enabled)
+                                    enabled)
                             }
                         }
                     }
@@ -205,24 +207,28 @@ internal fun ReaderChapterDialog(state: OnlineReaderState, offlineOnly: Boolean,
                         if (query.isNotBlank()) "已加载章节中没有匹配项，可清除筛选或继续加载。" else "暂无已加载章节。")
                 } }
                 items(visible, key = { "chapter:${it.id}" }) { chapter ->
-                    Column {
-                        TextButton(onClick = { select(chapter.id); close() },
-                            enabled = enabled && (!offlineOnly || chapter.id in state.offlineIds),
-                            shape = MaterialTheme.shapes.small,
-                            colors = ButtonDefaults.textButtonColors(containerColor = if (chapter.id == current)
-                                MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = MaterialTheme.colorScheme.onSurface),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { selected = chapter.id == current }) {
-                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(chapter.title, style = MaterialTheme.typography.bodyLarge)
-                                val labels = buildList {
-                                    if (chapter.id == current) add("当前")
-                                    if (readingState.records[chapter.id]?.completed == true) add("已读")
-                                    if (offlineOnly) add(if (chapter.id in state.offlineIds) "已下载" else "未下载")
-                                }
-                                if (labels.isNotEmpty()) Text(labels.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    val colors = MaterialTheme.colorScheme
+                    val active = chapter.id == current
+                    val completed = readingState.records[chapter.id]?.completed == true
+                    TextButton(onClick = { select(chapter.id); close() },
+                        enabled = enabled && (!offlineOnly || chapter.id in state.offlineIds),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.textButtonColors(
+                            containerColor = if (active) colors.primaryContainer else ReadingSurfaceStyle.action,
+                            contentColor = when {
+                                active -> colors.onPrimaryContainer
+                                completed -> ReadingSurfaceStyle.muted
+                                else -> colors.onSurface
+                            }),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { selected = chapter.id == current }) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(chapter.title, style = MaterialTheme.typography.titleSmall)
+                            val labels = buildList {
+                                if (completed) add("已读")
+                                if (offlineOnly) add(if (chapter.id in state.offlineIds) "已下载" else "未下载")
                             }
+                            if (labels.isNotEmpty()) Text(labels.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

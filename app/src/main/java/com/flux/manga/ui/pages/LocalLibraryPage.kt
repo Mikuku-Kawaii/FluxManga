@@ -8,15 +8,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
@@ -294,45 +290,60 @@ fun LocalLibraryPage(session: WorldSession, mangaId: String? = null, back: () ->
         }
     }
     var reversePages by androidx.compose.runtime.saveable.rememberSaveable(mangaId) { mutableStateOf(false) }
+    val pageColumns = when {
+        androidx.compose.ui.platform.LocalDensity.current.fontScale >= 2f -> 1
+        androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f -> 2
+        else -> 3
+    }
     val contentScroll = rememberLazyListState()
     val loadingScroll = rememberLazyListState()
-    ReferenceRefreshColumn(refreshing = state.loading, refresh = { model.refresh() }, refreshEnabled = !busy,
-        modifier = Modifier.fillMaxSize().testTag("local-list"), state = if (state.loading && state.cards.isEmpty() && state.detail == null) loadingScroll else contentScroll,
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (mangaId != null) DetailHeading(back, backModifier = Modifier.testTag("local-back"), sourceName = "本地 CBZ",
+    val hasContent = state.cards.isNotEmpty() || state.detail != null
+    val feedback = LocalRequestFeedback.current
+    ReadRefreshErrorToast(hasContent, state.loading, state.readError, model::refresh)
+    if (mangaId == null || state.detail != null) {
+        ToastEffect(state.message?.takeUnless { it == state.readError }, NoticeTone.INFO)
+    }
+    ReferenceRefreshColumn(refreshing = state.loading && !state.savingFavorite, refresh = model::refresh, refreshEnabled = !busy,
+        modifier = Modifier.fillMaxSize().readingPageAmbientBackdrop().testTag("local-list"),
+        state = if (state.loading && !hasContent) loadingScroll else contentScroll,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(if (mangaId != null) 14.dp else 12.dp)) {
+        item { Column(if (busy) Modifier.testTag("local-loading") else Modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (mangaId != null) DetailHeading(back, backModifier = Modifier.testTag("local-back"),
                 actions = { ReferenceActionsButton("书目管理", { showManagement = true }, Modifier.testTag("local-actions")) }) else SettingsHeading(if (searchMode) "搜索" else "本地书库",
                 "",
                 back, Modifier.testTag("local-title"), Modifier.testTag("local-back"), actions = {
                     Box {
                         ReferenceActionsButton("本地书库操作", { rootMenu = true })
-                        DropdownMenu(rootMenu, { rootMenu = false }) {
+                        PageMenu(rootMenu, { rootMenu = false }) {
                             if (searchMode) {
-                                DropdownMenuItem(text = { Text("搜索在线书库") }, onClick = {
+                                PageMenuItem(text = { Text("搜索在线书库") }, onClick = {
                                     rootMenu = false; keyboard?.hide(); focus.clearFocus(); openOnline()
                                 })
-                                DropdownMenuItem(text = { Text("图源浏览与搜索") }, onClick = {
+                                PageMenuItem(text = { Text("图源浏览与搜索") }, onClick = {
                                     rootMenu = false; keyboard?.hide(); focus.clearFocus(); openSources()
                                 })
-                            } else DropdownMenuItem(text = { Text("导入说明") }, onClick = { rootMenu = false; showImportHelp = true })
+                            } else PageMenuItem(text = { Text("导入说明") }, onClick = { rootMenu = false; showImportHelp = true })
                         }
                     }
                 })
             if (mangaId == null) FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 if (!searchMode) ReferenceButton(onClick = pickCbz, enabled = identity.world == PrototypeWorld.SFW && !busy,
-                    modifier = Modifier.fillMaxWidth().testTag("local-import")) { Text("导入 CBZ", Modifier.weight(1f, fill = false)); Spacer(Modifier.width(8.dp)); SettingsChevron() }
+                    modifier = Modifier.fillMaxWidth().testTag("local-import")) {
+                        LucideIcon(R.drawable.lucide_plus, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("导入 CBZ")
+                    }
                 if (state.importing) TextButton(onClick = model::cancelImport, enabled = !state.cancellingImport,
                     modifier = Modifier.testTag("local-cancel")) { Text(if (state.cancellingImport) "正在停止…" else "停止导入") }
             }
             if (mangaId != null && state.importing) TextButton(onClick = model::cancelImport, enabled = !state.cancellingImport,
                 modifier = Modifier.testTag("local-cancel")) { Text(if (state.cancellingImport) "正在停止…" else "停止导入") }
-            state.message?.let { RequestFeedback(it, Modifier.testTag("local-message").semantics { liveRegion = LiveRegionMode.Polite }) }
-            if (busy) CircularProgressIndicator(Modifier.testTag("local-loading"))
         } }
         if (mangaId != null && !readContentLayout(state.detail != null, state.loading,
                 state.readError ?: state.message.takeIf { state.detail == null && !state.loading }, model::refresh, detail = true))
             return@ReferenceRefreshColumn
-        if (mangaId == null && !state.loading && state.readError != null) {
+        if (mangaId == null && !hasContent && !state.loading && state.readError != null) {
             item("read-failure") { ReadFailure(state.readError!!, model::refresh) }
             return@ReferenceRefreshColumn
         }
@@ -354,7 +365,7 @@ fun LocalLibraryPage(session: WorldSession, mangaId: String? = null, back: () ->
                     ReferencePanel {
                         Text(item.name, style = MaterialTheme.typography.titleMedium)
                         Text(item.status.label, color = if (item.status == CbzBatchStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                        item.message?.let { RequestFeedback(it) }
+                        item.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = ReadingSurfaceStyle.muted) }
                         item.key?.let { imported -> TextButton(onClick = { openBook(imported.mangaId) }, enabled = !busy) { Text("打开书目") } }
                     }
                 }
@@ -389,7 +400,7 @@ fun LocalLibraryPage(session: WorldSession, mangaId: String? = null, back: () ->
                     TextButton(onClick = { openBook(card.key.mangaId) }, enabled = !busy, shape = androidx.compose.ui.graphics.RectangleShape,
                         modifier = Modifier.testTag("local-book-${card.title}"), contentPadding = PaddingValues(0.dp),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) {
-                        Text(card.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text(card.title, style = ReadingSurfaceStyle.bookTitle, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     }
                     ShelfUpdateLabel(null, card.progress?.chapterId, online = false)
                     Text((card.pageCount?.let { "$it 页" } ?: "页数待获取") + if (card.available) "" else " · 副本缺失，请重新导入",
@@ -403,47 +414,53 @@ fun LocalLibraryPage(session: WorldSession, mangaId: String? = null, back: () ->
             }
 
         } else state.detail?.let { detail ->
-            item {
-                DetailHero(detail.card.title, cover = {
-                    LocalCover(detail.card, model, state.revision, coverRatio = .7f, imageTag = "local-cover")
-                }, titleTag = "local-book-title") {
-                    DetailInfoText("本地 CBZ · ${detail.card.pageCount} 页", modifier = Modifier.testTag("local-book-summary"))
-                    detail.metadata.author?.takeIf { it.isNotBlank() }?.let { DetailAuthors(listOf(it to it), searchAuthor) }
-                    detail.metadata.volume?.takeIf { it.isNotBlank() }?.let { DetailInfoText("卷号：$it") }
-                    if (!detail.card.available) DetailInfoText(ImportFailure.MISSING.userMessage, modifier = Modifier.testTag("local-missing"),
-                        color = MaterialTheme.colorScheme.error)
+            val progress = detail.card.progress
+            item("book") {
+                Column(Modifier.testTag("local-book-summary")) {
+                    DetailHero(detail.card.title, cover = {
+                        LocalCover(detail.card, model, state.revision, coverRatio = ReadingSurfaceStyle.detailArtworkRatio, imageTag = "local-cover")
+                    }, titleTag = "local-book-title", sourceName = "本地 CBZ",
+                        updateLine = "${detail.card.pageCount ?: detail.chapter.pages.size} 页" +
+                            if (progress != null) " · 读至第${progress.ordinal}页" else " · 未读") {
+                        detail.metadata.author?.takeIf(String::isNotBlank)?.let { DetailAuthors(listOf(it to it), searchAuthor) }
+                        detail.metadata.volume?.takeIf(String::isNotBlank)?.let { DetailInfoText("卷号：$it") }
+                        if (!detail.card.available) DetailInfoText(ImportFailure.MISSING.userMessage, modifier = Modifier.testTag("local-missing"),
+                            color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
-            item {
+            item("actions") {
                 DetailActions(detail.card.favorite, state.savingFavorite, favoriteEnabled = !busy,
                     toggleFavorite = { model.setFavorite(detail.card) }, download = null,
                     read = { read(detail.card.key.mangaId) }, canRead = detail.card.available && !busy,
-                    hasProgress = detail.card.progress != null, readModifier = Modifier.testTag("local-read"),
+                    hasProgress = progress != null, readModifier = Modifier.testTag("local-read").semantics {
+                        if (progress != null) stateDescription = "第${progress.ordinal}页"
+                    },
                     favoriteModifier = Modifier.testTag("local-favorite-${detail.card.key.mangaId}"),
                     description = detail.metadata.summary, descriptionIdentity = detail.card.key.mangaId,
-                    readingPosition = detail.card.progress?.let { "第${it.ordinal}页" })
+                    tags = {
+                        WorkTags(detail.card.sourceTags?.map { it to it }, canOpen = { false }) { _, _ -> }
+                    })
                 TextButton(onClick = { showBookmarks = true }, enabled = !busy,
                     modifier = Modifier.testTag("local-bookmarks")) { Text("书签与备注"); SettingsChevron(modifier = Modifier.size(16.dp)) }
             }
             val orderedPages = if (reversePages) detail.chapter.pages.asReversed() else detail.chapter.pages
             item {
                 FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, verticalArrangement = Arrangement.Center) {
-                    Text("页目录 · ${orderedPages.size} 页", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                    Text("页面预览 · ${orderedPages.size} 页", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                     TextButton(onClick = { reversePages = !reversePages }) { Text(if (reversePages) "倒序" else "正序"); LucideIcon(if (reversePages) R.drawable.lucide_chevron_down else R.drawable.lucide_chevron_up, Modifier.size(16.dp)) }
                 }
             }
-            items(orderedPages, key = { it.id }) { page ->
-                Column {
-                    Row(Modifier.fillMaxWidth().testTag("local-page-${page.ordinal}")
-                        .clickable(enabled = detail.card.available && !busy, role = Role.Button,
-                            onClickLabel = "预览第 ${page.ordinal} 页") { previewOrdinal = page.ordinal }
-                        .heightIn(min = 56.dp).padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text("第 ${page.ordinal} 页", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        Text("预览", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        SettingsChevron(modifier = Modifier.size(16.dp))
+            items((orderedPages.size + pageColumns - 1) / pageColumns,
+                key = { "preview:${orderedPages[it * pageColumns].id}" }) { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    repeat(pageColumns) { column ->
+                        val page = orderedPages.getOrNull(row * pageColumns + column)
+                        if (page == null) Spacer(Modifier.weight(1f))
+                        else CatalogButton("${page.ordinal}页", page.ordinal == detail.card.progress?.ordinal,
+                            detail.card.available && !busy, Modifier.weight(1f).testTag("local-page-${page.ordinal}"),
+                            "第 ${page.ordinal} 页", "预览第 ${page.ordinal} 页") { previewOrdinal = page.ordinal }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
         }
@@ -455,14 +472,18 @@ fun LocalLibraryPage(session: WorldSession, mangaId: String? = null, back: () ->
             SettingsDisclosure("搜索范围", state.searchField.label) { LocalSearchFieldOptions(state.searchField, model::searchField) }
             Text("阅读状态", style = MaterialTheme.typography.titleMedium)
             ShelfReadingFilters(readingFilter, select = { readingFilter = it })
-            FilterChip(state.favoritesOnly, { model.favoritesOnly(!state.favoritesOnly) }, label = { Text("仅收藏") }, modifier = Modifier.testTag("local-favorites"))
+            SettingsFilterChip(state.favoritesOnly, { model.favoritesOnly(!state.favoritesOnly) }, label = { Text("仅收藏") }, modifier = Modifier.testTag("local-favorites"))
             if (readingFilter == ShelfFilter.READ) Text("本地读到末页计为已读。", style = MaterialTheme.typography.bodySmall)
             Text("同时匹配所选条件，清除筛选会保留关键词。", style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = ::clearFilters, enabled = hasFilters) { Text("清除筛选") }
         } })
     state.importPreview?.let { preview -> ComicInfoImportDialog(preview, { model.confirmImportMetadata(preview, it) }, model::cancelImport) }
     if (showEditor && mangaId != null) LocalBookEditor(session, mangaId,
-        dismiss = { showEditor = false }, saved = { showEditor = false; model.refresh() })
+        dismiss = { showEditor = false }, saved = {
+            showEditor = false
+            feedback?.show("书目信息已保存", NoticeTone.SUCCESS)
+            model.refresh()
+        })
     if (showBookmarks && bookmarks != null) LocalBookmarkDialog(bookmarks,
         canOpen = state.detail?.card?.available == true && !busy && readBookmark != null,
         dismiss = { showBookmarks = false }, open = { bookmark -> readBookmark?.invoke(bookmark.mangaId, bookmark.id) })

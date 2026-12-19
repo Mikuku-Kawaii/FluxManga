@@ -81,15 +81,15 @@ internal fun DownloadedBookPage(session: WorldSession, source: String, manga: St
     }
     ReferenceRefreshColumn(refreshing = state.loading, refresh = { model.refresh(); readings.refresh() }, refreshEnabled = !queueState.controlling && !readingState.busy, modifier = Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { SettingsHeading("离线目录", "", back, actions = { ReferenceActionsButton("离线作品管理", { showActions = true }) }) }
-        item {
+        item { SettingsSummary {
             Text(state.title, style = MaterialTheme.typography.titleLarge)
             Text("已下载 ${state.jobs.count { it.status == DownloadStatus.COMPLETE }} 章" + if (state.completeCatalog) " · 目录完整" else " · 目录不完整",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        } }
         item {
             DownloadTitleFilter(query, { query = it }, visibleChapters.size, state.chapters.size)
             FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(onlyDownloaded, { onlyDownloaded = !onlyDownloaded }, label = { Text("只看已下载") })
+                SettingsFilterChip(onlyDownloaded, { onlyDownloaded = !onlyDownloaded }, label = { Text("只看已下载") })
                 TextButton(onClick=download) { Text("下载章节") }
             }
         }

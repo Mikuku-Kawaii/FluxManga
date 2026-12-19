@@ -1,22 +1,16 @@
 package com.flux.manga.ui.pages
 
 import android.app.Application
-import android.graphics.Bitmap
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -53,7 +47,7 @@ internal class OnlineShelfModel(app: Application, session: WorldSession) : Andro
     }
     fun favorite(item: OnlineShelfItem) {
         if (item.key in state.value.saving) return
-        mutable.value = state.value.copy(saving = state.value.saving + item.key)
+        mutable.value = state.value.copy(saving = state.value.saving + item.key, error = null)
         viewModelScope.launch {
             try {
                 library.favorite(item.book, !item.book.favorite)
@@ -127,25 +121,25 @@ private fun OnlineShelfBook(item: OnlineShelfItem, library: OnlineLibrary,
         key(item.information?.coverReady) { OnlineCover(library, item.book.sourceId, item.book.mangaId) }
     }, onClick = if (item.available) ({ open(item.book.sourceId, item.book.mangaId) }) else null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text(item.title, Modifier.weight(1f), style = ReadingSurfaceStyle.bookTitle,
+                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 Box {
                     ReferenceActionsButton("《${item.title}》作品操作", { menu = true })
-                    DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem(text = { Text(if (item.book.favorite) "取消收藏" else "收藏") },
+                    PageMenu(menu, { menu = false }) {
+                        PageMenuItem(text = { Text(if (saving) "保存收藏中" else if (item.book.favorite) "取消收藏" else "收藏") },
                             enabled = !saving, onClick = { menu = false; favorite() })
-                        if (item.available) DropdownMenuItem(text = { Text("查看详情") },
+                        if (item.available) PageMenuItem(text = { Text("查看详情") },
                             onClick = { menu = false; open(item.book.sourceId, item.book.mangaId) })
-                        DropdownMenuItem(text = { Text("已保存作品资料") }, onClick = { menu = false; information = true })
-                        DropdownMenuItem(text = { Text("图源设置") }, onClick = { menu = false; settings() })
+                        PageMenuItem(text = { Text("已保存作品资料") }, onClick = { menu = false; information = true })
+                        PageMenuItem(text = { Text("图源设置") }, onClick = { menu = false; settings() })
                     }
                 }
             }
+            Text(discoverySourceName(item.book.sourceId) + if (item.book.favorite) " · 已收藏" else "",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary)
             ShelfUpdateLabel(item.information, item.progress?.chapterId)
             BookInformationSummary(item.information)
-            if (saving) Text("正在保存收藏…", style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            else if (item.book.favorite) Text("已收藏", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary)
             Text(shelfReadingLabel(item.progress?.let { progress ->
                 listOfNotNull("上次读到第 ${progress.ordinal} 页",
                     ReadingMode.entries.firstOrNull { it.name == progress.mode }?.label).joinToString(" · ")
@@ -165,8 +159,7 @@ internal fun LazyListScope.onlineHomeItems(state: OnlineShelfState, model: Onlin
     item(key = "online-header") {
         Text("在线书库", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
         TextButton(onClick = all) { Text("全部在线书目 / 收藏 / 阅读记录") }
-        if (state.loading) RequestLoading()
-        state.error?.let { RequestFeedback(it); TextButton(onClick = feedbackAttempt(model::refresh)) { Text("重试在线书库") } }
+        ToastEffect(state.error, NoticeTone.ERROR, busy = state.loading, actionLabel = "重试", onAction = model::refresh)
         if (state.items.isEmpty() && !state.loading && state.error == null)
             TextButton(onClick = settings) { Text("配置图源，开始在线阅读") }
     }
@@ -206,15 +199,18 @@ internal fun OnlineLibraryPage(session: WorldSession, back: () -> Unit, open: (S
         text = { Text("搜索与筛选使用本机书目，在线阅读需连接图源。取消收藏会保留书目和进度。",
             Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(onClick = { help = false }) { Text("关闭") } })
-    ReferenceRefreshColumn(refreshing = state.loading, refresh = { model.refresh() }, refreshEnabled = true, modifier = Modifier.fillMaxSize().testTag("online-library"), state = rememberLazyListState(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
+    ToastEffect(state.error, NoticeTone.ERROR, busy = state.loading, actionLabel = "重试", onAction = model::refresh)
+    ReferenceRefreshColumn(refreshing = state.loading, refresh = model::refresh,
+        modifier = Modifier.fillMaxSize().readingPageAmbientBackdrop().testTag("online-library"),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item("heading") {
             SettingsHeading("在线书库", "", { if (imeVisible) { keyboard?.hide(); focus.clearFocus() } else back() }, actions = {
                 Box {
                     ReferenceActionsButton("在线书库操作", { menu = true })
-                    DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem(text = { Text("图源设置") }, onClick = { menu = false; settings() })
-                        DropdownMenuItem(text = { Text("书库说明") }, onClick = { menu = false; help = true })
+                    PageMenu(menu, { menu = false }) {
+                        PageMenuItem(text = { Text("图源设置") }, onClick = { menu = false; settings() })
+                        PageMenuItem(text = { Text("书库说明") }, onClick = { menu = false; help = true })
                     }
                 }
             })
@@ -224,23 +220,13 @@ internal fun OnlineLibraryPage(session: WorldSession, back: () -> Unit, open: (S
         item("filters") {
             FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("全部", "收藏", "阅读记录").forEachIndexed { index, title ->
-                    FilterChip(filter == index, { filter = index }, label = { Text(title) })
+                    SettingsFilterChip(filter == index, { filter = index }, label = { Text(title) })
                 }
             }
             FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, verticalArrangement = Arrangement.Center) {
                 Text(if (state.loading && state.items.isEmpty()) "读取中…" else "${shown.size} 部${if (state.error != null) " · 待确认" else ""}", Modifier.weight(1f).padding(vertical = 12.dp),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (query.isNotEmpty() || filter != 0) TextButton(onClick = { query = ""; filter = 0 }) { Text("清除筛选") }
-            }
-        }
-        if (state.loading || state.error != null) item("status") {
-            if (state.loading) {
-                Text(if (state.items.isEmpty()) "正在读取书目…" else "正在刷新，保留已显示书目",
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            }
-            state.error?.let {
-                RequestFeedback(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                TextButton(onClick = feedbackAttempt(model::refresh), enabled = !state.loading) { Text("重试读取书库") }
             }
         }
         if (state.loading && state.items.isEmpty()) item("read-layout") { ReadLayoutPlaceholder() }

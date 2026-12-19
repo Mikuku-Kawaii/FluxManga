@@ -10,8 +10,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -201,9 +199,8 @@ fun LocalReaderPage(session: WorldSession, mangaId: String, back: () -> Unit, bo
     var showBookmarks by rememberSaveable { mutableStateOf(false) }
     var controls by remember { mutableStateOf(false) }
     ReaderImmersive(controls || state.loading || state.error != null || tool != null || showBookmarks)
-    LaunchedEffect(state.saveError, state.bookmarkError) {
-        if (state.saveError != null || state.bookmarkError != null) controls = true
-    }
+    LaunchedEffect(state.saveError) { if (state.saveError != null) controls = true }
+    ToastEffect(state.bookmarkError, NoticeTone.ERROR)
     val statistics = rememberReadingTime(session, "local", "cbz", mangaId,
         !state.loading && state.error == null && state.detail != null && tool == null && !showBookmarks && !leaving,
         state.detail?.card?.title)
@@ -238,24 +235,22 @@ fun LocalReaderPage(session: WorldSession, mangaId: String, back: () -> Unit, bo
                     }
                 }
                 if (controls) Column(Modifier.align(Alignment.TopCenter).referenceToolEntrance(fromTop = true)) {
-                    ReaderTopBar(detail.card.title, state.position.mode, !leaving, leaving, leave, model::mode,
-                        { tool = it }, { controls = false }, local = true, bookmarks = { showBookmarks = true })
-                    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = .96f)) {
-                        Column(Modifier.fillMaxWidth().heightIn(max = 160.dp)
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                            .verticalScroll(rememberScrollState())) {
+                    ReaderTopBar(detail.card.title, state.position.mode, !leaving, leaving, leave, local = true, bookmarks = { showBookmarks = true })
+                    if (statistics.error.collectAsState().value) {
+                        ReaderStatusPill(Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) {
                             ReadingTimeFeedback(statistics)
-                            state.bookmarkError?.let { RequestFeedback(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
                         }
                     }
+                }
+                if (controls && state.saveError != null) ReaderBottomNotices(chrome = true) {
+                    ReaderSaveFeedback(state.saved, state.saveError, { model.flush() }, "reader-save")
                 }
                 if (controls) Box(Modifier.align(Alignment.BottomCenter).referenceToolEntrance()) {
                     ReaderSeekBar(mangaId, state.position.page, detail.chapter.pages.size, !leaving,
                         jump = { model.position(it) }, previous = { model.position(state.position.page - 1) },
                         next = { model.position(state.position.page + 1) }, canPrevious = state.position.page > 0,
-                        canNext = state.position.page < detail.chapter.pages.lastIndex, showPage = { tool = ReaderTool.PAGE }, local = true) {
-                        if (!state.saved || state.saveError != null) ReaderSaveFeedback(state.saved, state.saveError, { model.flush() }, "reader-save")
-                    }
+                        canNext = state.position.page < detail.chapter.pages.lastIndex, showPage = { tool = ReaderTool.PAGE },
+                        showTool = { tool = it }, hide = { controls = false }, local = true)
                 }
             }
             if (showBookmarks) LocalBookmarkDialog(bookmarks, !leaving, { showBookmarks = false }, model::openBookmark,

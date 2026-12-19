@@ -1,12 +1,18 @@
 package com.flux.manga.ui.pages
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import com.flux.manga.ui.LucideIcon
+import com.flux.manga.R
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,6 +24,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.flux.manga.ui.glass.DockEffects
@@ -41,19 +48,48 @@ internal fun SettingsPage(back: () -> Unit, appearance: () -> Unit,
         else -> "默认方式读取失败"
     }
     val appearanceSummary = effects?.let { current ->
-        listOfNotNull(if (current.lowEffects) "低效果" else if (current.backdropEnabled) "玻璃材质" else "基础材质",
-            "减少动画".takeIf { current.reduceMotion }).joinToString(" · ")
+        listOfNotNull(when {
+            current.lowEffects -> "低效果"
+            current.frostedLens -> "纯净悬浮"
+            current.backdropEnabled -> "液态玻璃"
+            else -> "基础材质"
+        }, "减少动画".takeIf { current.reduceMotion }).joinToString(" · ")
     }.orEmpty()
     LazyColumn(Modifier.fillMaxSize().testTag("settings-page"), contentPadding = SettingsPagePadding,
         verticalArrangement = SettingsSectionSpacing) {
         item("heading") { SettingsHeading("设置", "", back) }
-        item("tools") { SettingsGroup("常用工具") {
-            SettingsRow("下载管理", "", "settings-downloads", SettingsSymbol.DOWNLOAD, downloads)
-            SettingsDivider()
-            SettingsRow("最近观看", "", "settings-history", SettingsSymbol.READING, history)
-            SettingsDivider()
-            SettingsRow("阅读统计", "", "settings-statistics", SettingsSymbol.GROUPS, statistics)
-        } }
+        item("tools") {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val compact = maxWidth < 275.dp || LocalDensity.current.fontScale >= 1.5f
+                if (compact) SettingsGroup {
+                    SettingsRow("下载管理", "", "settings-downloads", SettingsSymbol.DOWNLOAD, downloads)
+                    SettingsDivider()
+                    SettingsRow("最近观看", "", "settings-history", SettingsSymbol.READING, history)
+                    SettingsDivider()
+                    SettingsRow("阅读统计", "", "settings-statistics", SettingsSymbol.GROUPS, statistics)
+                } else Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Shortcut("下载管理", "settings-downloads", downloads) { LucideIcon(R.drawable.lucide_download) }
+                    Shortcut("最近观看", "settings-history", history) {
+                        val ink = LocalContentColor.current
+                        Canvas(Modifier.size(24.dp)) {
+                            drawCircle(ink, radius = size.width * .39f, style = Stroke(2.dp.toPx()))
+                            drawLine(ink, center, Offset(center.x, size.height * .28f), 2.dp.toPx(), StrokeCap.Round)
+                            drawLine(ink, center, Offset(size.width * .66f, size.height * .59f), 2.dp.toPx(), StrokeCap.Round)
+                        }
+                    }
+                    Shortcut("阅读统计", "settings-statistics", statistics) {
+                        val ink = LocalContentColor.current
+                        Canvas(Modifier.size(24.dp)) {
+                            listOf(.48f, .19f, .35f).forEachIndexed { index, top ->
+                                val x = size.width * (.2f + .3f * index)
+                                drawLine(ink, Offset(x, size.height * top), Offset(x, size.height * .82f),
+                                    3.dp.toPx(), StrokeCap.Round)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item("preferences") { SettingsGroup("内容与体验") {
             StartupSettingsEntry(startup)
             SettingsDivider()
@@ -76,6 +112,21 @@ internal fun SettingsPage(back: () -> Unit, appearance: () -> Unit,
 }
 
 @Composable
+private fun RowScope.Shortcut(title: String, tag: String, open: () -> Unit, icon: @Composable () -> Unit) {
+    Surface(onClick = open, modifier = Modifier.weight(1f).fillMaxHeight().testTag(tag),
+        shape = ReadingSurfaceStyle.cardShape, color = ReadingSurfaceStyle.card,
+        border = BorderStroke(Dp.Hairline, ReadingSurfaceStyle.outline)) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Surface(Modifier.size(36.dp), shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+                Box(contentAlignment = Alignment.Center) { icon() }
+            }
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+@Composable
 internal fun LibrarySettingsPage(back: () -> Unit, downloads: () -> Unit,
     statistics: () -> Unit, exportRecords: () -> Unit, storage: () -> Unit,
     session: com.flux.manga.session.WorldSession? = null, localLibrary: (() -> Unit)? = null,
@@ -93,8 +144,16 @@ internal fun LibrarySettingsPage(back: () -> Unit, downloads: () -> Unit,
             SettingsDivider()
             SettingsRow("备份与恢复", "", "settings-protection", null, protection)
         } }
-        if (information != null) item { SettingsGroup("书目维护") {
-            SettingsRow("更新书目信息", "封面、标签与作品资料", "settings-book-information", null, { showInformation = true })
+        if (information != null || localLibrary != null || onlineLibrary != null) item { SettingsGroup("书目维护") {
+            if (localLibrary != null) {
+                SettingsRow("本地文件", "导入与整理 CBZ", "settings-local", SettingsSymbol.GROUPS, localLibrary)
+                SettingsDivider()
+            }
+            if (onlineLibrary != null) {
+                SettingsRow("在线书目", "查看收藏和阅读记录", "settings-online", SettingsSymbol.SOURCES, onlineLibrary)
+                if (information != null) SettingsDivider()
+            }
+            if (information != null) SettingsRow("更新书目信息", "封面、标签与作品资料", "settings-book-information", null, { showInformation = true })
         } }
     }
 }
@@ -138,13 +197,13 @@ internal fun DockEffectControls(effects: DockEffects, change: (DockEffects) -> U
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("底栏样式", style = MaterialTheme.typography.titleSmall)
         Column(Modifier.selectableGroup()) {
-            listOf(false to "经典液态玻璃", true to "通透玻璃").forEach { (frosted, label) ->
+            listOf(false to "液态玻璃（默认）", true to "纯净悬浮（无玻璃）").forEach { (frosted, label) ->
                 SettingsChoiceRow(label, effects.frostedLens == frosted,
                     { change(effects.copy(frostedLens = frosted)) },
                     Modifier.testTag(if (frosted) "dock-style-frosted" else "dock-style-classic"))
             }
         }
-        Text("默认使用经典液态玻璃；选择后立即生效并保存，表里世界共用。",
+        Text("液态玻璃具备实时背景折射、边缘高光与可拖动水滴透镜；纯净悬浮去除全部玻璃特效，采用实体浮舱与柔彩滑动胶囊，更简洁省电。选择后立即生效并保存，表里世界共用。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (failure != null) RequestFeedback(failure, color = MaterialTheme.colorScheme.error,
             modifier = Modifier.testTag("dock-enhancement-failure").semantics { liveRegion = LiveRegionMode.Polite })
@@ -156,7 +215,8 @@ internal fun DockEffectControls(effects: DockEffects, change: (DockEffects) -> U
         }
         val basic = listOf(DockEffectOption.LOW, DockEffectOption.MOTION, DockEffectOption.TINT)
         basic.forEach { Option(it) }
-        SettingsDisclosure("玻璃效果细节", "采样、模糊与边缘光效") {
+        SettingsDisclosure("玻璃效果细节",
+            if (effects.frostedLens) "纯净悬浮下已暂停，切换回液态玻璃后恢复" else "采样、模糊与边缘折射") {
             DockEffectOption.entries.filterNot { it in basic }.forEach { Option(it) }
             Text("底栏样式、低效果与减少动画长期保存，其余选项仅本次生效。", style = MaterialTheme.typography.bodySmall)
         }
@@ -174,7 +234,10 @@ internal fun AboutSettingsPage(back: () -> Unit, licenses: () -> Unit, updates: 
         "${info.versionName ?: "版本未知"} (${info.longVersionCode})"
     }
     val uriHandler = LocalUriHandler.current
-    var linkError by rememberSaveable { mutableStateOf(false) }
+    var linkError by remember { mutableIntStateOf(0) }
+    if (linkError > 0) key(linkError) {
+        ToastEffect("无法打开链接，请检查浏览器是否可用。", NoticeTone.ERROR)
+    }
     LazyColumn(Modifier.fillMaxSize().testTag("about-settings"), contentPadding = SettingsPagePadding,
         verticalArrangement = SettingsSectionSpacing) {
         item { SettingsHeading("关于与更新", "", back, backModifier = Modifier.testTag("settings-back")) }
@@ -193,10 +256,6 @@ internal fun AboutSettingsPage(back: () -> Unit, licenses: () -> Unit, updates: 
         item("offline-licenses") { SettingsGroup {
             SettingsRow("开源许可与声明", "离线搜索、组件信息与许可原文", "about-licenses", SettingsSymbol.ABOUT, licenses)
         } }
-        if (linkError) item {
-            RequestFeedback("无法打开链接，请检查浏览器是否可用。", color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        }
         // License identifiers/URLs checked against the pinned packages' local POM/Cargo metadata.
         val components = listOf(
             Triple("液态材质核心 · Kyant Backdrop", "Apache 2.0 · 已保留来源与修改说明", "https://github.com/Kyant0/AndroidLiquidGlass/blob/65ab177e90e5c1d8c62e70cf7755841982da65f6/LICENSE"),
@@ -212,11 +271,11 @@ internal fun AboutSettingsPage(back: () -> Unit, licenses: () -> Unit, updates: 
         )
         item("component-links") { SettingsPanel { SettingsDisclosure("主要组件外部链接", "在浏览器中查看许可与来源") {
             components.forEach { (name, license, url) ->
-                SettingsLink(name, license, "license-$name") {
-                    try { uriHandler.openUri(url); linkError = false }
-                    catch (_: IllegalArgumentException) { linkError = true }
-                    catch (_: android.content.ActivityNotFoundException) { linkError = true }
-                }
+                SettingsLink(name, license, "license-$name", feedbackAttempt {
+                    try { uriHandler.openUri(url) }
+                    catch (_: IllegalArgumentException) { linkError++ }
+                    catch (_: android.content.ActivityNotFoundException) { linkError++ }
+                })
             }
         } } }
         item("description") { SettingsPanel { SettingsDisclosure("应用说明") {
@@ -276,6 +335,7 @@ internal fun SourceManagementPage(
                 }
             })
     }
+    ToastEffect(error, NoticeTone.ERROR)
     LazyColumn(Modifier.fillMaxSize().testTag("source-management"), state = overviewScroll, contentPadding = SettingsPagePadding,
         verticalArrangement = SettingsSectionSpacing) {
         item("heading") { SettingsHeading("图源管理", if (available) "表世界图源" else "里世界图源", back) }
@@ -283,8 +343,7 @@ internal fun SourceManagementPage(
             SettingsRow("黑名单", "按标签或标题关键词屏蔽作品", "source-tag-blacklist", SettingsSymbol.PRIVACY,
                 { showBlacklist = true })
         } }
-        error?.let { message -> item("save-error") { RequestFeedback(message) } }
-        item("sources") { SettingsGroup {
+        item("sources") { SettingsGroup("图源与账号") {
             if (available) {
                 Source(SourceKind.KOMGA, "manage-komga", komga)
                 SettingsDivider()
@@ -317,7 +376,7 @@ private fun SourceManagementGroup(title: String, account: String, settingsTag: S
     enabled: Boolean, saving: Boolean, toggle: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
-            SettingsRow(title, (if (enabled) "参与发现" else "发现已关闭") + " · " + account, "$settingsTag-entry", SettingsSymbol.SOURCES, settings)
+            SettingsRow(title, (if (enabled) "" else "已关闭 · ") + account, "$settingsTag-entry", SettingsSymbol.SOURCES, settings)
         }
         Switch(checked = enabled, onCheckedChange = toggle, enabled = !saving,
             modifier = Modifier.padding(end = 16.dp).testTag("$settingsTag-enabled")

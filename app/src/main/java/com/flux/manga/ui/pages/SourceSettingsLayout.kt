@@ -12,7 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 internal enum class SourceSettingsSection(val label: String) {
-    OVERVIEW(""), ACCOUNT("账号"), IMPORT("收藏导入"), CONNECTION("连接设置")
+    OVERVIEW(""), ACCOUNT("账号与登录"), IMPORT("收藏导入"), CONNECTION("连接设置")
 }
 
 /** Keep forms/controllers alive while navigating within one source's settings entry. */
@@ -49,17 +49,18 @@ internal fun rememberSourceSettingsNavigation(back: () -> Unit): SourceSettingsN
 }
 
 internal fun LazyListScope.sourceSettingsOverview(
-    navigation: SourceSettingsNavigation, account: String, imports: () -> Unit,
-    importSummary: String, connectionSummary: String? = null,
-    accountAction: (() -> Unit)? = null,
+    navigation: SourceSettingsNavigation, account: String, imports: (() -> Unit)? = null,
+    importSummary: String = "", connectionSummary: String? = null,
     importEnabled: Boolean = true,
 ) {
     if (navigation.section != SourceSettingsSection.OVERVIEW) return
     item("source-overview") { SettingsGroup {
-        SettingsRow("账号", account, "source-account", SettingsSymbol.PRIVACY,
-            accountAction ?: { navigation.open(SourceSettingsSection.ACCOUNT) })
-        SettingsDivider()
-        SettingsRow("收藏导入", importSummary, "source-import", SettingsSymbol.GROUPS, imports, enabled = importEnabled)
+        SettingsRow("账号与登录", account, "source-account", SettingsSymbol.PRIVACY,
+            { navigation.open(SourceSettingsSection.ACCOUNT) }, prominent = true)
+        if (imports != null) {
+            SettingsDivider()
+            SettingsRow("收藏导入", importSummary, "source-import", SettingsSymbol.GROUPS, imports, enabled = importEnabled)
+        }
         if (connectionSummary != null) {
             SettingsDivider()
             SettingsRow("连接设置", connectionSummary, "source-connection", SettingsSymbol.SOURCES,

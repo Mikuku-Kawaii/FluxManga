@@ -8,7 +8,56 @@ import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 
-internal enum class SearchResultOrder(val label: String) { MIXED("综合"), UPDATED("最近更新") }
+internal enum class SearchResultOrder(val label: String, val rankingPeriod: com.flux.manga.data.RankingPeriod? = null) {
+    MIXED("综合"),
+    UPDATED("最近更新"),
+    DAY("日榜", com.flux.manga.data.RankingPeriod.DAY),
+    WEEK("周榜", com.flux.manga.data.RankingPeriod.WEEK),
+    MONTH("月榜", com.flux.manga.data.RankingPeriod.MONTH),
+    TOTAL("总榜", com.flux.manga.data.RankingPeriod.TOTAL),
+}
+
+internal data class RankedMangaCard(val card: MangaCard, val rank: Int)
+
+internal fun currentRankingSeed(period: com.flux.manga.data.RankingPeriod): String =
+    "${period.name}:${LocalDate.now(catalogZone)}"
+
+/** Align results by per-source rank from unfiltered lists so blocked titles keep original rank numbers. */
+internal fun rankingResultCards(
+    sources: List<String>,
+    results: Map<String, DiscoveryFeedState>,
+    seedKey: String,
+): List<RankedMangaCard> {
+    if (sources.isEmpty()) return emptyList()
+    if (sources.size == 1) {
+        val state = results[sources.single()] ?: return emptyList()
+        val allowed = state.cards.associateBy { it.key }
+        val base = state.unfilteredCards.ifEmpty { state.cards }.distinctBy { it.key }
+        return base.mapIndexedNotNull { index, card ->
+            allowed[card.key]?.let { RankedMangaCard(it, index + 1) }
+        }
+    }
+    val entries = sources.map { source ->
+        val state = results[source]
+        val allowed = state?.cards?.associateBy { it.key }.orEmpty()
+        val base = state?.let { it.unfilteredCards.ifEmpty { it.cards } }.orEmpty().distinctBy { it.key }
+        base to allowed
+    }
+    val rounds = entries.maxOfOrNull { it.first.size } ?: return emptyList()
+    var start = Math.floorMod(seedKey.hashCode(), entries.size)
+    return buildList {
+        repeat(rounds) { rankIndex ->
+            for (offset in entries.indices) {
+                val (base, allowed) = entries[(start + offset) % entries.size]
+                val card = base.getOrNull(rankIndex)?.let { allowed[it.key] }
+                if (card != null) {
+                    add(RankedMangaCard(card, rankIndex + 1))
+                }
+            }
+            start = (start + 1) % entries.size
+        }
+    }.distinctBy { it.card.key }
+}
 
 /** Keep each provider's relevance order and rotate which provider opens each round. */
 internal fun searchResultCards(sources: List<String>, state: AggregateSearchState): List<MangaCard> {

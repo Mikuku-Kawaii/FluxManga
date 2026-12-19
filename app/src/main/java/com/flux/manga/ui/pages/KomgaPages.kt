@@ -3,9 +3,7 @@ package com.flux.manga.ui.pages
 import android.app.Application
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -29,11 +27,6 @@ import com.flux.manga.core.SourceContinuation
 import com.flux.manga.session.WorldSession
 import com.flux.manga.ui.navigation.PrototypeWorld
 
-@Composable
-private fun KomgaNotice(text: String) {
-    RequestFeedback(text)
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun KomgaSettingsPage(session: WorldSession, back: () -> Unit, browse: (String) -> Unit, imports: () -> Unit = {}) {
@@ -46,18 +39,25 @@ internal fun KomgaSettingsPage(session: WorldSession, back: () -> Unit, browse: 
     val navigation = rememberSourceSettingsNavigation(back)
     val keyboard = LocalSoftwareKeyboardController.current
     DisposableEffect(model) { model.load(); onDispose { model.leave() } }
+    ToastEffect(model.message, NoticeTone.INFO, busy = model.busy)
     LazyColumn(Modifier.fillMaxSize().imePadding().testTag("komga-settings"), state = navigation.scroll,
         contentPadding = SettingsPagePadding, verticalArrangement = SettingsSectionSpacing) {
-        item { SettingsHeading(navigation.title("Komga"), "", navigation::back, backModifier = Modifier.testTag("komga-back")) }
-        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, com.flux.manga.data.SourceKind.KOMGA) }
+        item {
+            SettingsHeading(navigation.title("Komga"), "", navigation::back, backModifier = Modifier.testTag("komga-back"),
+                actions = {
+                    if (model.busy && !model.saving) SettingsTextButton(onClick = model::cancel) { Text("取消请求") }
+                    else if (model.saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                })
+        }
         sourceSettingsOverview(navigation,
             account = if (!model.loaded) "配置待读取" else if (model.sourceId != null) "已保存服务器账号" else "尚未连接服务器",
             imports = imports, importSummary = "授权书库、系列集合与阅读列表",
-            connectionSummary = model.savedAddress ?: "配置自己的 Komga 服务",
-            accountAction = { navigation.open(SourceSettingsSection.CONNECTION) },
             importEnabled = model.loaded && !model.busy && model.sourceId != null)
-        if (navigation.section == SourceSettingsSection.CONNECTION) item {
-            AccountPanel("服务器与账号") {
+        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, com.flux.manga.data.SourceKind.KOMGA) }
+        if (navigation.section == SourceSettingsSection.ACCOUNT) item {
+            SettingsPanel {
+                AccountSummary(if (!model.loaded) "配置待读取" else if (model.sourceId != null) "已保存服务器账号" else "尚未连接服务器",
+                    "授权书库、系列集合与阅读列表", model.savedAddress.orEmpty())
                 SettingsTextField(value = model.address, onValueChange = model::address,
                     label = { Text("HTTPS 服务地址") }, placeholder = { Text("https://example.com/komga/") },
                     singleLine = true, enabled = !model.busy, modifier = Modifier.fillMaxWidth().testTag("komga-address"),
@@ -66,7 +66,7 @@ internal fun KomgaSettingsPage(session: WorldSession, back: () -> Unit, browse: 
                     "网页登录成功后自动验证并保存账号；注册是否开放由服务器管理员决定。", enabled = !model.busy,
                     connect = { page, _, _ -> model.connectWebSession(page.cookie(model.address, "KOMGA-SESSION")) },
                     autoConnectKey = { page, _, _ -> page.cookie(model.address, "KOMGA-SESSION").takeIf(String::isNotBlank) })
-                SettingsDisclosure("连接服务器账号") {
+                SettingsDisclosure("其他登录方式", "API Key 或邮箱密码") {
                     FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SettingsFilterChip(model.auth == com.flux.manga.data.KomgaAuth.API_KEY, { model.auth(com.flux.manga.data.KomgaAuth.API_KEY) }, label = { Text("API Key", textAlign = androidx.compose.ui.text.style.TextAlign.Center) }, enabled = !model.busy)
                         SettingsFilterChip(model.auth == com.flux.manga.data.KomgaAuth.BASIC, { model.auth(com.flux.manga.data.KomgaAuth.BASIC) }, label = { Text("邮箱 / 密码", textAlign = androidx.compose.ui.text.style.TextAlign.Center) }, enabled = !model.busy)
@@ -89,15 +89,10 @@ internal fun KomgaSettingsPage(session: WorldSession, back: () -> Unit, browse: 
                     }
                     }
                 }
-                if (model.busy) {
-                    RequestLoading()
-                    if (!model.saving) SettingsTextButton(onClick = model::cancel) { Text("取消请求") }
-                }
                 if (!model.loaded && !model.busy) SettingsTextButton(onClick = feedbackAttempt(model::load)) { Text("重新读取配置") }
-                model.message?.let { KomgaNotice(it) }
             }
         }
-        if (navigation.section == SourceSettingsSection.CONNECTION) item("library-import") { SourceLibraryImportCard("选择授权书库、系列集合或阅读列表导入；已有进度保留。",
+        if (navigation.section == SourceSettingsSection.ACCOUNT) item("library-import") { SourceLibraryImportCard("选择授权书库、系列集合或阅读列表导入；已有进度保留。",
             model.loaded && model.sourceId != null, model.busy, "import-komga-library", imports) }
         if (navigation.section == SourceSettingsSection.OVERVIEW) model.sourceId?.let { sourceId ->
             item {
@@ -108,7 +103,7 @@ internal fun KomgaSettingsPage(session: WorldSession, back: () -> Unit, browse: 
                 }
             }
         }
-        if (navigation.section == SourceSettingsSection.CONNECTION) item { AccountMoreActions("账号管理") { close ->
+        if (navigation.section == SourceSettingsSection.ACCOUNT) item { AccountMoreActions("账号管理") { close ->
             if (model.sourceId != null) SettingsTextButton(onClick = { close(); model.logout() }, enabled = !model.busy && model.loaded) { Text("退出账号 · 保留书目与进度") }
             Text("可连接一个 Komga 服务。验证成功后，登录信息加密保存在本机。")
             Text("API Key 或邮箱密码连接信息不变时，凭据可以留空沿用；网页会话失效后需重新登录。")
@@ -147,11 +142,29 @@ internal fun KomgaContentPage(session: WorldSession, sourceId: String, mangaId: 
         previousQuery = model.submitted
     }
     DisposableEffect(model) { model.start(); onDispose { model.leave() } }
+    if (mangaId == null && state.cards.isNotEmpty()) {
+        ToastEffect(state.error ?: state.notice, if (state.error != null) NoticeTone.ERROR else NoticeTone.INFO,
+            busy = state.busy, actionLabel = "重试", onAction = model::refresh)
+    }
+    ReadRefreshErrorToast(state.detail != null, state.busy, state.error, model::refresh)
+    if (state.detail != null && state.error == null) {
+        ToastEffect(state.notice ?: state.detail?.metadata?.partialNotice, NoticeTone.INFO, busy = state.busy)
+    }
     BookResultsLayout(enabled = mangaId == null) { columns ->
-        ReferenceRefreshColumn(refreshing = state.busy, refresh = { model.refresh() }, refreshEnabled = true, modifier = Modifier.fillMaxSize().testTag(if (mangaId == null) "komga-catalog" else "komga-detail"),
-            state = scroll, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ReferenceRefreshColumn(refreshing = state.busy, refresh = model::refresh,
+            modifier = Modifier.fillMaxSize().readingPageAmbientBackdrop().testTag(if (mangaId == null) "komga-catalog" else "komga-detail"),
+            state = scroll, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(if (mangaId != null) 14.dp else 12.dp)) {
             item(key = "heading") {
-                if (mangaId != null) DetailHeading(back, backModifier = Modifier.testTag("komga-back"), sourceName = discoverySourceName(sourceId))
+                if (mangaId != null) DetailHeading(back, backModifier = Modifier.testTag("komga-back"), actions = {
+                    if (state.detail != null) {
+                        if (state.busy) TextButton(onClick = model::cancel) { Text("取消请求") }
+                        else if (state.error != null) IconButton(onClick = feedbackAttempt(model::refresh),
+                            modifier = Modifier.testTag("komga-retry").semantics { contentDescription = "重试" }) {
+                            ReferenceIcon(ReferenceSymbol.UPDATE)
+                        }
+                    }
+                })
                 else SourceBrowseHeading("Komga", back,
                     "浏览全部作品", { changeQuery(""); model.search() }, sources,
                     "搜索服务器作品，留空可浏览全部。修改关键词后请重新搜索，阅读进度保存在本机。",
@@ -172,26 +185,13 @@ internal fun KomgaContentPage(session: WorldSession, sourceId: String, mangaId: 
             }
             if (mangaId != null && !readContentLayout(state.detail != null, state.busy, state.error ?: state.notice.takeIf { state.detail == null }, model::refresh, detail = true, cancel = model::cancel))
                 return@ReferenceRefreshColumn
-            if (mangaId != null || state.busy || state.error != null || state.notice != null || (state.loaded && state.cards.isEmpty())) item(key = "status") {
-                if (mangaId == null) {
-                    SourceBrowseStatus(feed, model::refresh, model::cancel,
-                        if (model.isBrowsingAll) "服务中暂无作品" else "没有匹配作品，可修改搜索词")
-                } else {
-                    if (state.busy) {
-                        Text(if (state.loaded) "正在更新…" else "正在加载…")
-                        TextButton(onClick = model::cancel) { Text("取消请求") }
-                    }
-                    state.notice?.let {
-                        KomgaNotice(it)
-                        if (!state.busy) TextButton(onClick = feedbackAttempt(model::refresh)) { Text("重新加载") }
-                    }
-                    state.error?.let {
-                        KomgaNotice(it)
-                        TextButton(onClick = feedbackAttempt(model::refresh), enabled = !state.busy, modifier = Modifier.testTag("komga-retry")) { Text("重试") }
+            if (mangaId == null) {
+                if (state.cards.isEmpty() && (state.busy || state.loaded || state.error != null || state.notice != null)) {
+                    item(key = "status") {
+                        SourceBrowseStatus(feed, model::refresh, model::cancel,
+                            if (model.isBrowsingAll) "服务中暂无作品" else "没有匹配作品，可修改搜索词", columns)
                     }
                 }
-            }
-            if (mangaId == null) {
                 bookGridItems(state.cards, columns, { "book:${it.key.sourceId}:${it.key.mangaId}" }, warm = model.library::warmCover) { card ->
                     BookResultCard(card.title, { keyboard?.hide(); open(card.key.mangaId) },
                         titleModifier = Modifier.testTag("komga-book-${card.key.mangaId}"), cover = {
@@ -201,10 +201,16 @@ internal fun KomgaContentPage(session: WorldSession, sourceId: String, mangaId: 
             } else {
                 state.detail?.let { detail ->
                     item(key = "hero") {
-                        DetailHero(detail.manga.title, { OnlineCover(model.library, sourceId, detail.manga.key.mangaId, fillWidth = true, coverRatio = ReadingSurfaceStyle.detailArtworkRatio) }, tags = {
-                            KomgaDetailTags(detail.manga.key.sourceId, detail.manga.key.mangaId, detail.tags, compact = true, open = openTag)
-                        }) {
-                            WorkMetadata(detail.metadata, "$sourceId:$mangaId", searchAuthor)
+                        DetailHero(detail.manga.title, cover = {
+                            OnlineCover(model.library, sourceId, detail.manga.key.mangaId, fillWidth = true,
+                                coverRatio = ReadingSurfaceStyle.detailArtworkRatio)
+                        }, sourceName = discoverySourceName(sourceId),
+                            updateLine = metadataUpdateLabel(detail.metadata)
+                                ?: if (state.next !is SourceContinuation.Next) {
+                                    state.chapters.lastOrNull()?.title?.let { "最新 $it" }
+                                } else null,
+                            highlightUpdate = detail.metadata.updateKind == com.flux.manga.core.SourceUpdateKind.CONTENT) {
+                            WorkMetadata(detail.metadata, "$sourceId:$mangaId", searchAuthor, showUpdatedAt = false)
                         }
                     }
                     item(key = "actions") {
@@ -215,12 +221,14 @@ internal fun KomgaContentPage(session: WorldSession, sourceId: String, mangaId: 
                             readingPosition = readingPosition(state.progress, chapterEntries(state.chapters),
                                 hasMoreChapters = state.next is SourceContinuation.Next || (state.chapterTotal ?: 0L) > 1) {
                                 index -> state.chapters[index].ordinal.toInt().takeIf { it > 0 } ?: (index + 1)
+                            }, tags = {
+                                KomgaDetailTags(detail.manga.key.sourceId, detail.manga.key.mangaId, detail.tags, open = openTag)
                             })
                     }
-                    item(key = "directory") {
+                    item(key = "directory:$sourceId:$mangaId") {
                         RecordedDetailCatalog(session, sourceId, mangaId, chapterEntries(state.chapters), state.progress?.chapterId, { read(it) }, busy = state.busy,
                             hasMore = state.next is SourceContinuation.Next, more = model::more, appendError = state.appendError, totalCount = state.chapterTotal)
-                        if (state.loaded && state.chapters.isEmpty() && state.error == null) Text("暂无章节")
+                        if (state.loaded && !state.busy && state.chapters.isEmpty() && state.error == null && state.appendError == null) Text("暂无章节")
                     }
                 }
             }

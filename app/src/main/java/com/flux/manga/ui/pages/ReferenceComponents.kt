@@ -7,19 +7,25 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** A visible alternative to long press, distinct from the settings menu glyph. */
@@ -32,11 +38,30 @@ internal fun ReferenceActionsButton(label: String, open: () -> Unit, modifier: M
 }
 
 @Composable
-internal fun ReferenceMoreButton(label: String, tag: String, open: () -> Unit) {
+internal fun ReferenceCircleActionButton(
+    iconRes: Int,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tag: String? = null,
+) {
     val interaction = remember { MutableInteractionSource() }
-    IconButton(onClick = open, interactionSource = interaction, modifier = Modifier.testTag(tag).semantics { contentDescription = label }) {
-        LucideIcon(R.drawable.lucide_menu, Modifier.referencePressFeedback(interaction))
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 44.dp) {
+        Surface(onClick = onClick, interactionSource = interaction, shape = CircleShape,
+            color = ReadingSurfaceStyle.action, contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(Dp.Hairline, ReadingSurfaceStyle.outline),
+            modifier = modifier.then(if (tag != null) Modifier.testTag(tag) else Modifier)
+                .semantics { contentDescription = label; role = Role.Button }) {
+            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                LucideIcon(iconRes, Modifier.size(20.dp).referencePressFeedback(interaction))
+            }
+        }
     }
+}
+
+@Composable
+internal fun ReferenceMoreButton(label: String, tag: String, open: () -> Unit) {
+    ReferenceCircleActionButton(R.drawable.lucide_menu, label, open, tag = tag)
 }
 
 /** Shared with the reference shelf: content surfaces are opaque, never blurred. */
@@ -49,7 +74,7 @@ internal fun ReferenceHeading(title: String, subtitle: String, back: () -> Unit,
 
 @Composable
 internal fun ReferencePanel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth().readingCardShadow(), shape = ReadingSurfaceStyle.cardShape,
+    Surface(modifier.fillMaxWidth(), shape = ReadingSurfaceStyle.cardShape,
         color = ReadingSurfaceStyle.card, border = ReadingSurfaceStyle.border,
         contentColor = MaterialTheme.colorScheme.onSurface) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
@@ -59,7 +84,7 @@ internal fun ReferencePanel(modifier: Modifier = Modifier, content: @Composable 
 /** A single title line anchors each destination; actions wrap below at large text sizes. */
 @Composable
 internal fun ReferencePageHeader(title: String, actions: @Composable RowScope.() -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         @Composable fun Title(modifier: Modifier = Modifier) {
             Text(title, modifier.testTag("root-title").semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
         }
@@ -78,7 +103,9 @@ internal fun ReferencePageHeader(title: String, actions: @Composable RowScope.()
 
 @Composable
 internal fun ReferenceEmptyState(title: String, modifier: Modifier = Modifier, actions: @Composable ColumnScope.() -> Unit = {}) {
-    Column(modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LucideIcon(R.drawable.lucide_book_open, Modifier.size(32.dp), MaterialTheme.colorScheme.primary)
         Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         actions()
     }
@@ -91,14 +118,15 @@ internal fun referenceActionHeight() = with(LocalDensity.current) {
 
 @Composable
 internal fun ReferenceButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+                             shape: Shape = ReadingSurfaceStyle.actionButtonShape,
                              content: @Composable RowScope.() -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    Button(onClick, modifier.heightIn(min = referenceActionHeight()), enabled = enabled, shape = RoundedCornerShape(20.dp),
+    Button(onClick, modifier.heightIn(min = referenceActionHeight()), enabled = enabled, shape = shape,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
         interactionSource = interaction,
-        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary,
-            contentColor = MaterialTheme.colorScheme.onTertiary)) {
-        Row(Modifier.referencePressFeedback(interaction, enabled), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary)) {
+        Row(Modifier.referencePressFeedback(interaction, enabled), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center, content = content)
     }
 }
@@ -108,7 +136,7 @@ internal fun ReferenceBookTitle(title: String, open: () -> Unit) {
     TextButton(open, Modifier.fillMaxWidth().heightIn(min = 48.dp),
         shape = androidx.compose.ui.graphics.RectangleShape,
         contentPadding = PaddingValues(vertical = 8.dp)) {
-        Text(title, Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleMedium,
+        Text(title, Modifier.fillMaxWidth(), style = ReadingSurfaceStyle.bookTitle,
             maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurface)
     }
@@ -163,7 +191,7 @@ internal fun ReferenceDialog(onDismissRequest: () -> Unit, title: @Composable ()
             ProvideTextStyle(MaterialTheme.typography.titleLarge) { title() }
         } }, text = { ProvideTextStyle(MaterialTheme.typography.bodyMedium) { text() } },
         confirmButton = confirmButton, dismissButton = dismissButton,
-        shape = RoundedCornerShape(28.dp), containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        shape = MaterialTheme.shapes.extraLarge, containerColor = ReadingSurfaceStyle.card,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 0.dp)
@@ -193,8 +221,8 @@ internal fun ReferenceSheet(onDismissRequest: () -> Unit, title: @Composable () 
     if (LocalReferenceMotionEnabled.current) {
         ModalBottomSheet(onDismissRequest = onDismissRequest,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            containerColor = ReadingSurfaceStyle.card,
             contentColor = MaterialTheme.colorScheme.onSurface, tonalElevation = 0.dp) { Contents() }
     } else {
         // Material 3 1.4 does not expose its sheet motion scheme; keep reduced mode stationary.
@@ -203,7 +231,7 @@ internal fun ReferenceSheet(onDismissRequest: () -> Unit, title: @Composable () 
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                 Spacer(Modifier.matchParentSize().clickable(onClick = onDismissRequest).clearAndSetSemantics { })
                 Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = maxHeight * .9f),
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), color = ReadingSurfaceStyle.card,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                     Box(Modifier.padding(top = 20.dp)) { Contents() }
@@ -251,9 +279,9 @@ internal fun ReferenceDialogConfirm(label: String, onClick: () -> Unit, modifier
 @Composable
 internal fun ReaderToolPanel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
-    Surface(modifier.padding(horizontal = 16.dp, vertical = 6.dp).referenceToolEntrance()
-        .readingCardShadow(RoundedCornerShape(24.dp)), shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+    Surface(modifier.padding(horizontal = 16.dp, vertical = 6.dp).referenceToolEntrance(),
+        shape = RoundedCornerShape(24.dp),
+        color = ReadingSurfaceStyle.card,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         contentColor = MaterialTheme.colorScheme.onSurface) {
         Column {

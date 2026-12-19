@@ -22,6 +22,7 @@ import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
 internal const val JM_SOURCE = "jmcomic-public"
+private val JM_ORDERS = setOf("mr", "mv", "mv_t", "mv_w", "mv_m", "tf")
 internal fun isJmSource(id: String) = id == JM_SOURCE || id.matches(Regex("jmcomic-user-[0-9]+"))
 internal fun jmId(id: String) = id.matches(Regex("[1-9][0-9]{0,14}"))
 // Public domain configuration reviewed 2026-10-30; retain the old host for saved accounts.
@@ -283,9 +284,10 @@ internal class JmClient(private val session: WorldSession, private val settings:
             data.optString("description").takeUnless { data.isNull("description") }.orEmpty(), strings(data.optJSONArray("tags")), chapters,
             data.optString("update_at").takeUnless { it == "null" }.orEmpty())
     }
-    suspend fun search(text: String, page: Int): JmPage {
+    suspend fun search(text: String, page: Int, order: String = "mr"): JmPage {
+        require(order in JM_ORDERS)
         if (jmId(text.trim())) return JmPage(listOf(detail(text.trim())), null)
-        val data = requireNotNull(request("search", mapOf("search_query" to text, "page" to page.toString(), "main_tag" to "0", "o" to "mr", "t" to "a")).first)
+        val data = requireNotNull(request("search", mapOf("search_query" to text, "page" to page.toString(), "main_tag" to "0", "o" to order, "t" to "a")).first)
         data.optString("redirect_aid").takeIf(::jmId)?.let { return JmPage(listOf(detail(it)), null) }
         return parsePage(data, "content", page, 80)
     }
@@ -322,9 +324,10 @@ internal class JmClient(private val session: WorldSession, private val settings:
             }
         }.filter { it.name.isNotBlank() && it.query.isNotBlank() }.distinct()
     }
-    suspend fun catalog(page: Int, popular: Boolean = false, category: String = "0"): JmPage {
+    suspend fun catalog(page: Int, popular: Boolean = false, category: String = "0", order: String? = null): JmPage {
+        require(order == null || order in JM_ORDERS)
         val data = requireNotNull(request("categories/filter", mapOf(
-            "page" to page.toString(), "order" to "", "c" to category, "o" to if (popular) "mv" else "mr",
+            "page" to page.toString(), "order" to "", "c" to category, "o" to (order ?: if (popular) "mv" else "mr"),
         )).first)
         return parsePage(data, "content", page, 80)
     }

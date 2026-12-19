@@ -79,13 +79,13 @@ internal fun BaoziAccountPage(session: WorldSession, back: () -> Unit, open: (St
     ReferenceRefreshColumn(persistentFeedback = false, state = navigation.scroll, refreshing = accountBusy, refresh = model::start, modifier = Modifier.fillMaxSize().imePadding().testTag("baozi-account-page"), contentPadding = SettingsPagePadding,
         verticalArrangement = SettingsSectionSpacing) {
         item("heading") { SettingsHeading(navigation.title("包子漫画"), "", navigation::back) }
-        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, com.flux.manga.data.SourceKind.BAOZI) }
         sourceSettingsOverview(navigation,
             account = accountStatus(state.loaded, state.verified, state.hasCredential, accountBusy) + state.username.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
             imports = { navigation.open(SourceSettingsSection.IMPORT) },
             importSummary = if (unfinished) "有未完成任务，可继续导入" else "网站书架 · 选择作品导入")
+        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, com.flux.manga.data.SourceKind.BAOZI) }
 
-        if (navigation.section == SourceSettingsSection.ACCOUNT) item("account") { AccountPanel(navigation.section.label) {
+        if (navigation.section == SourceSettingsSection.ACCOUNT) item("account") { SettingsPanel {
             AccountSummary(accountStatus(state.loaded, state.verified, state.hasCredential, accountBusy),
                 "我的书架（已读取部分）", state.username)
             WebAccountEntry(BaoziWebSite.url,
@@ -103,7 +103,7 @@ internal fun BaoziAccountPage(session: WorldSession, back: () -> Unit, open: (St
                 color = MaterialTheme.colorScheme.onSurfaceVariant) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingsTextButton(model::start, enabled = state.loaded && !accountBusy) { Text("重新读取账号与书架") }
-                if (state.hasCredential) SettingsTextButton(model::logout, enabled = state.loaded && !accountBusy) { Text("退出账号") }
+                if (state.hasCredential) SettingsTextButton(model::logout, enabled = state.loaded && !accountBusy) { Text("退出登录 · 保留书库") }
             }
         } }
         if (accountBusy || state.error != null || state.notice != null) item("status") {

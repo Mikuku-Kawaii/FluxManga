@@ -167,9 +167,9 @@ internal val LocalGalleryTagsPicker = staticCompositionLocalOf<(GalleryTagsModel
         if (state.dictionary != null) {
             item { ReferenceSearchField(state.query, model::query, "查找中文或原标签", Modifier.fillMaxWidth()) }
             item { FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(state.namespace == null, { model.namespace(null) }, label = { Text("全部") })
+                SettingsFilterChip(state.namespace == null, { model.namespace(null) }, label = { Text("全部") })
                 state.dictionary!!.namespaceKeys.forEach { ns ->
-                    FilterChip(state.namespace == ns, { model.namespace(ns) }, label = { Text(state.dictionary!!.namespaces[ns] ?: ns) })
+                    SettingsFilterChip(state.namespace == ns, { model.namespace(ns) }, label = { Text(state.dictionary!!.namespaces[ns] ?: ns) })
                 }
             } }
             if (state.searching) item { RequestLoading() }

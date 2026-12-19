@@ -247,9 +247,9 @@ internal class EhInteractionModel(app: Application, private val session: WorldSe
                     Text("仅修改 ${model.site.label} 网站收藏，本机收藏保持不变。")
                 } }
                 item { FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    remote.folders.forEach { folder -> FilterChip(state.category?.toString() == folder.id, { model.category(folder.id.toInt()) },
+                    remote.folders.forEach { folder -> SettingsFilterChip(state.category?.toString() == folder.id, { model.category(folder.id.toInt()) },
                         enabled = !state.busy && !state.uncertain, label = { Text(folder.title) }) }
-                    FilterChip(state.category == null, { model.category(null) }, enabled = !state.busy && !state.uncertain, label = { Text("从网站取消收藏") })
+                    SettingsFilterChip(state.category == null, { model.category(null) }, enabled = !state.busy && !state.uncertain, label = { Text("从网站取消收藏") })
                 } }
                 item { OutlinedTextField(state.note, model::note, Modifier.fillMaxWidth(), label = { Text("网站备注（最多 250 字）") },
                     enabled = !state.busy && !state.uncertain && state.category != null)

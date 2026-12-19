@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
+private val PICA_SORTS = setOf("dd", "da", "ld", "vd")
 internal fun picaId(value: String) = value.matches(Regex("[0-9a-f]{24}"))
 internal fun isPicaSource(source: String) = source.startsWith("picacg-user-") && picaId(source.removePrefix("picacg-user-"))
 internal fun isPrivateComicSource(source: String) = isJmSource(source) || isPicaSource(source) || isEhSource(source) || isExSource(source)
@@ -172,11 +173,17 @@ internal class PicaClient(private val session: WorldSession, private val account
         if (docs.length() == 0 && actual < last) throw IOException("分页未返回内容，请重试当前页")
         return PicaPage((0 until docs.length()).map { parse(docs.getJSONObject(it), it) }, actual, if (actual < last) actual + 1 else null)
     }
-    suspend fun search(query: String, number: Int) = page(request("comics/advanced-search?page=$number",
-        JSONObject().put("keyword", query).put("sort", "dd")).getJSONObject("comics"), number) { row, _ -> book(row) }
+    suspend fun search(query: String, number: Int, sort: String = "dd"): PicaPage<PicaBook> {
+        require(sort in PICA_SORTS)
+        return page(request("comics/advanced-search?page=$number",
+            JSONObject().put("keyword", query).put("sort", sort)).getJSONObject("comics"), number) { row, _ -> book(row) }
+    }
     suspend fun favorites(number: Int) = page(request("users/favourite?page=$number&s=dd").getJSONObject("comics"), number) { row, _ -> book(row) }
-    suspend fun catalog(category: String, number: Int) = page(request("comics?page=$number&s=dd" +
-        if (category.isBlank()) "" else "&c=${encode(category)}").getJSONObject("comics"), number) { row, _ -> book(row) }
+    suspend fun catalog(category: String, number: Int, sort: String = "dd"): PicaPage<PicaBook> {
+        require(sort in PICA_SORTS)
+        return page(request("comics?page=$number&s=$sort" +
+            if (category.isBlank()) "" else "&c=${encode(category)}").getJSONObject("comics"), number) { row, _ -> book(row) }
+    }
     suspend fun categories(): List<String> = request("categories").getJSONArray("categories").let { array ->
         (0 until array.length()).map { array.getJSONObject(it).getString("title") }.distinct()
     }

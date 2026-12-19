@@ -1,29 +1,30 @@
 package com.flux.manga.ui.pages
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.pager.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.LineHeightStyle
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.flux.manga.data.*
 import com.flux.manga.session.WorldSession
@@ -49,6 +50,15 @@ internal fun DiscoveryHomeShowcase(session: WorldSession, configuration: SourceD
     val refreshScope = rememberCoroutineScope()
     var refreshing by remember(recommendations) { mutableStateOf(false) }
     SideEffect { reportScroll(scroll) }
+    ToastEffect(switchError, NoticeTone.ERROR)
+    if (state.status == DiscoveryStatus.FAILED) {
+        ToastEffect("图源配置读取失败", NoticeTone.ERROR, busy = state.refreshing,
+            actionLabel = "重试", onAction = configuration::refresh)
+    }
+    HomeFeedFeedback(recommendations, recommendationState, "图源推荐", sources)
+    if (updates != null && updateState != null) HomeFeedFeedback(updates, updateState, "最近更新", sources)
+    val recommendationsPending = recommendationState.busy || recommendationState.pending(recommendations.resultFeeds)
+    val updatesPending = updates == null || updateState == null || updateState.busy || updateState.pending(updates.resultFeeds)
     BookResultsLayout { columns ->
         ReferenceRefreshColumn(state = scroll, refreshing = refreshing,
             refresh = {
@@ -61,240 +71,191 @@ internal fun DiscoveryHomeShowcase(session: WorldSession, configuration: SourceD
                         }.joinAll()
                     } finally { refreshing = false }
                 }
-            }, modifier = Modifier.fillMaxSize().testTag("discovery-home"),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 0.dp, bottom = bottom),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item("heading") { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DiscoveryHeading("home-more", settings)
-                ReferenceSearchEntry("搜索书名或作者", search, Modifier.testTag("open-search"))
-                switchError?.let { RequestFeedback(it) }
-            } }
-            item("featured") { Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                DiscoverySectionHeading("图源推荐", "open-recommendations-status", actions = {
-                    CompactFeedAction(recommendations.feed, recommendationState, recommendations.resultFeeds, sources)
-                }) { section(DiscoverySection.RECOMMENDATIONS) }
-                HomeFeedState(recommendations, recommended, sources, featured = true, columns = columns)
-                if (featured.isNotEmpty()) HomeFeaturedPager(session, recommendations, featured, open)
-            } }
-            item("updates-heading") { Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                DiscoverySectionHeading("最近更新", "open-source-updates-status", actions = {
-                    if (updates != null && updateState != null) CompactFeedAction(updates.feed, updateState, updates.resultFeeds, sources)
-                }) { section(DiscoverySection.UPDATES) }
-                if (updates != null) HomeFeedState(updates, updated, sources, columns = columns)
-                else HomeCoverPlaceholders(columns)
-                if (state.status == DiscoveryStatus.FAILED) TextButton(configuration::refresh) { Text("重试图源配置") }
-            } }
-            if (updates != null) bookGridItems(updated.take(9), columns, { "${it.key.sourceId}:${it.key.mangaId}" }, warm = updates.library::warmCover) { card ->
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    DiscoveryGridBook(updates.library, card, open)
-                    HomeUpdateMetadata(updates, card)
+            }, modifier = Modifier.fillMaxSize().readingPageAmbientBackdrop().testTag("discovery-home"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = bottom),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item("heading") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DiscoveryHeading("home-more", settings, "首页")
+                    ReferenceSearchEntry("搜索书名或作者", search, Modifier.testTag("open-search"))
                 }
+            }
+            item("featured") {
+                Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DiscoverySectionHeading("图源推荐", "open-recommendations-status", actions = {
+                        CompactFeedAction(recommendations.feed, recommendationState, recommendations.resultFeeds, sources)
+                    }) { section(DiscoverySection.RECOMMENDATIONS) }
+                    if (featured.isNotEmpty() || recommendationsPending) {
+                        HomeFeaturedPager(session, recommendations, featured, open)
+                    } else HomeFeedEmpty(recommendations, recommendationState)
+                }
+            }
+            item("updates") {
+                Box(Modifier.padding(top = 14.dp)) {
+                    DiscoverySectionHeading("最近更新", "open-source-updates-status", actions = {
+                        if (updates != null && updateState != null) {
+                            CompactFeedAction(updates.feed, updateState, updates.resultFeeds, sources)
+                        }
+                    }) { section(DiscoverySection.UPDATES) }
+                }
+            }
+            if (updated.isEmpty()) item("updates-empty") {
+                if (updatesPending) ReadLayoutPlaceholder(detail = false, columns = columns)
+                else HomeFeedEmpty(updates, updateState)
+            } else if (updates != null) {
+                bookGridItems(updated.take(6), columns, { "update:${it.key.sourceId}:${it.key.mangaId}" },
+                    warm = updates.library::warmCover) { card -> HomeUpdateGridBook(updates, card, open) }
             }
             if (remaining.isNotEmpty()) {
-                item("more-heading") { Box {
-                    DiscoverySectionHeading("更多推荐", "home-more-recommendations") { section(DiscoverySection.RECOMMENDATIONS) }
-                } }
-                bookGridItems(remaining, columns, { "recommended:${it.key.sourceId}:${it.key.mangaId}" }, warm = recommendations.library::warmCover) { card ->
-                    DiscoveryGridBook(recommendations.library, card, open)
+                item("more") {
+                    Box(Modifier.padding(top = 14.dp)) {
+                        DiscoverySectionHeading("更多推荐", "home-more-recommendations") { section(DiscoverySection.RECOMMENDATIONS) }
+                    }
                 }
+                bookGridItems(remaining, columns, { "recommended:${it.key.sourceId}:${it.key.mangaId}" },
+                    warm = recommendations.library::warmCover) { DiscoveryGridBook(recommendations.library, it, open) }
             }
         }
     }
 }
 
 @Composable
-private fun HomeFeedState(model: MixedDiscoveryModel, cards: List<MangaCard>, sources: () -> Unit,
-    featured: Boolean = false, columns: Int = 3) {
-    val state by model.feed.state.collectAsStateWithLifecycle()
-    val pending = model.feed.sources.isNotEmpty() &&
-        (state.results.isEmpty() || state.results.values.any { !it.attempted })
-    CompactFeedFeedback(model.feed, state, model.resultFeeds, sources, showAction = false,
-        loadingLabel = if (featured && cards.isNotEmpty()) "正在联网刷新推荐…" else "正在加载…",
-        retainedLabel = if (featured) "已保留上次推荐" else null)
-    if (cards.isEmpty()) when {
-        state.busy || pending -> if (featured) HomeFeaturedPlaceholder() else HomeCoverPlaceholders(columns)
-        state.results.values.any { it.error != null || it.appendError != null } -> ReadFailure(state.results.values.mapNotNull { it.error ?: it.appendError }.distinct().joinToString("\n")) {
-            model.resultFeeds.forEach { feed ->
-                val result = state.results[feed.id]
-                if (result?.appendError != null) model.feed.more(feed.id)
-                else if (result?.error != null) model.feed.refresh(feed.id)
+private fun HomeFeedFeedback(model: MixedDiscoveryModel, state: AggregateSearchState, title: String, sources: () -> Unit) {
+    var showStatus by remember(model) { mutableStateOf(false) }
+    if (showStatus) MixedSourceStatusDialog(model.feed, state, model.resultFeeds, sources, { showStatus = false })
+    val issues = state.results.values.filter { it.hasIssue }
+    if (issues.isEmpty()) return
+    val reason = if (issues.size == 1) issues.single().let { it.error ?: it.appendError ?: it.notice ?: "来源暂不支持" }
+        else "${issues.size} 个图源需要查看"
+    ToastEffect("$title · $reason", if (state.failures > 0) NoticeTone.ERROR else NoticeTone.INFO,
+        busy = state.busy, actionLabel = "查看", onAction = { showStatus = true })
+}
+
+@Composable
+private fun HomeFeedEmpty(model: MixedDiscoveryModel, state: AggregateSearchState) {
+    Text(when {
+        model.feed.sources.isEmpty() -> "暂无可用图源"
+        hasMixedFeedback(state) -> "暂无可显示的作品，请查看来源状态"
+        else -> "暂无作品"
+    }, style = MaterialTheme.typography.bodyMedium, color = ReadingSurfaceStyle.muted)
+}
+
+private const val featuredLargeTextScale = 1.3f
+private val featuredCoverShape = RoundedCornerShape(12.dp)
+
+@Composable
+private fun HomeFeaturedFrame(modifier: Modifier, cover: @Composable () -> Unit, content: @Composable ColumnScope.(Dp) -> Unit) {
+    val height = if (LocalDensity.current.fontScale >= featuredLargeTextScale) Modifier.heightIn(min = 190.dp) else Modifier.height(190.dp)
+    val coverWidth = 110.dp
+    val tint = MaterialTheme.colorScheme.primary.copy(alpha = if (ReadingSurfaceStyle.dark) .06f else .025f)
+    val wash = remember(tint) { Brush.verticalGradient(listOf(tint, Color.Transparent)) }
+    Surface(Modifier.fillMaxWidth().then(height),
+        shape = ReadingSurfaceStyle.cardShape, color = ReadingSurfaceStyle.card,
+        contentColor = MaterialTheme.colorScheme.onSurface, border = ReadingSurfaceStyle.border) {
+        Row(modifier.fillMaxWidth().background(wash).padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(ReadingSurfaceStyle.sideBookTitleGap)) {
+            Box(Modifier.width(coverWidth).aspectRatio(ReadingSurfaceStyle.bookCoverRatio)
+                .clip(featuredCoverShape)) { cover() }
+            BoxWithConstraints(Modifier.weight(1f)) {
+                val textWidth = maxWidth
+                Column(Modifier.fillMaxHeight().heightIn(min = coverWidth / ReadingSurfaceStyle.bookCoverRatio),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) { content(textWidth) }
             }
         }
-        !hasMixedFeedback(state) -> Text(if (model.feed.sources.isEmpty()) "暂无可用图源" else "暂无作品", color = ReadingSurfaceStyle.muted)
     }
 }
 
-private val recommendationShadowInset = 6.dp
-private val recommendationLineStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
-
-private data class RecommendationLayout(
-    val title: TextStyle, val summary: TextStyle, val metadata: TextStyle,
-    val textLine: Dp, val authorHeight: Dp, val badgeHeight: Dp, val height: Dp,
-)
-
-@Composable
-private fun recommendationLayout(): RecommendationLayout {
-    val typography = MaterialTheme.typography
-    val inherited = LocalTextStyle.current
-    val title = inherited.merge(typography.titleMedium).copy(fontWeight = FontWeight.SemiBold, lineHeight = 20.sp,
-        lineHeightStyle = recommendationLineStyle)
-    val meta = inherited.merge(typography.bodySmall)
-    val summary = meta.copy(lineHeight = title.lineHeight, lineHeightStyle = recommendationLineStyle)
-    val tag = inherited.merge(typography.labelSmall).copy(fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal)
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    return remember(density, measurer, title, summary, meta, tag) {
-        // Include the actual fallback font metrics and round each line up before allocating the slots.
-        fun linePixels(style: TextStyle): Int {
-            val single = measurer.measure("漫Ag", style = style).size.height
-            val double = measurer.measure("漫Ag\n漫Ag", style = style).size.height
-            return maxOf(single, double - single, with(density) { kotlin.math.ceil(style.lineHeight.toPx()).toInt() }) + 1
-        }
-        with(density) {
-            val line = maxOf(linePixels(title), linePixels(summary))
-            val author = linePixels(meta)
-            val badge = linePixels(tag) + 2 * 2.dp.roundToPx()
-            val paddingAndGaps = 2 * 8.dp.roundToPx() + 3 * 4.dp.roundToPx()
-            val height = (4 * line + author + badge + paddingAndGaps).toDp()
-            RecommendationLayout(title, summary, meta, line.toDp(), author.toDp(), badge.toDp(), maxOf(152.dp, height))
-        }
-    }
-}
-
-@Composable
-private fun Modifier.recommendationCardFrame(layout: RecommendationLayout) =
-    padding(horizontal = 4.dp, vertical = recommendationShadowInset).height(layout.height).readingCardShadow()
-
-/** Both worlds keep the final recommendation-card geometry while restoring or fetching data. */
 @Composable
 private fun HomeFeaturedPlaceholder() {
-    val layout = recommendationLayout()
-    Surface(modifier = Modifier.recommendationCardFrame(layout).semantics(mergeDescendants = true) { contentDescription = "正在加载推荐" },
-        shape = ReadingSurfaceStyle.cardShape, color = ReadingSurfaceStyle.card, border = ReadingSurfaceStyle.border) {
-        FeaturedCardFrame(cover = {
-            Spacer(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
-        }) { width -> RecommendationInfo(layout, width, "", "", emptyList(), "", placeholder = true) }
-    }
-}
-
-@Composable
-private fun HomeCoverPlaceholders(columns: Int) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        repeat(columns) { Surface(Modifier.weight(1f).aspectRatio(ReadingSurfaceStyle.bookCoverRatio).readingCardShadow(ReadingSurfaceStyle.coverShape), shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant) {} }
+    HomeFeaturedFrame(Modifier.semantics { contentDescription = "正在加载图源推荐" },
+        cover = { ReadPlaceholder(Modifier.fillMaxSize(), featuredCoverShape) }) {
+        ReadPlaceholder(Modifier.width(58.dp).height(20.dp), RoundedCornerShape(6.dp))
+        ReadPlaceholder(Modifier.fillMaxWidth(.92f).height(23.dp))
+        ReadPlaceholder(Modifier.fillMaxWidth(.55f).height(17.dp))
+        ReadPlaceholder(Modifier.fillMaxWidth(.72f).height(22.dp), ReadingSurfaceStyle.capsuleShape)
+        Spacer(Modifier.weight(1f, fill = true))
+        ReadPlaceholder(Modifier.fillMaxWidth(.8f).height(15.dp))
     }
 }
 
 @Composable
 private fun HomeFeaturedPager(session: WorldSession, model: MixedDiscoveryModel, cards: List<MangaCard>, open: (String, String) -> Unit) {
     val pager = rememberPagerState { cards.size }
-    val layout = recommendationLayout()
-    val pagerHeight = layout.height + recommendationShadowInset * 2
-    Box(Modifier.fillMaxWidth().height(pagerHeight)) {
-        HorizontalPager(pager, pageSpacing = 8.dp, beyondViewportPageCount = 0,
-            verticalAlignment = Alignment.Top,
-            key = { cards[it].key.let { key -> "${key.sourceId}:${key.mangaId}" } }, modifier = Modifier.matchParentSize()) { page ->
-            HomeFeaturedBook(session, model, cards[page], page == pager.currentPage, layout, open)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (cards.isEmpty()) HomeFeaturedPlaceholder()
+        else HorizontalPager(pager, pageSpacing = 10.dp, verticalAlignment = Alignment.Top,
+            contentPadding = PaddingValues(end = if (cards.size > 1) 18.dp else 0.dp),
+            key = { cards[it].key.let { key -> "${key.sourceId}:${key.mangaId}" } }) { page ->
+            HomeFeaturedBook(session, model, cards[page], page == pager.currentPage, open)
         }
-        // Anchor the dots below the pager without adding a row to the section height.
-        if (cards.size > 1) Row(Modifier.align(Alignment.TopCenter).offset(y = pagerHeight + 6.dp), horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            repeat(cards.size) { page ->
-                Box(Modifier.size(width = if (page == pager.currentPage) 20.dp else 5.dp, height = 5.dp)
-                    .background(if (page == pager.currentPage) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                        RoundedCornerShape(50)))
-            }
+        if (cards.size > 1) PagerDots(pager.currentPage, cards.size, Modifier.align(Alignment.CenterHorizontally))
+    }
+}
+
+@Composable
+internal fun PagerDots(current: Int, count: Int, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        repeat(count) { page ->
+            Box(Modifier.size(width = if (page == current) 18.dp else 5.dp, height = 5.dp)
+                .background(if (page == current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    ReadingSurfaceStyle.capsuleShape))
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeFeaturedBook(session: WorldSession, model: MixedDiscoveryModel, card: MangaCard, visible: Boolean, layout: RecommendationLayout, open: (String, String) -> Unit) {
+private fun HomeFeaturedBook(session: WorldSession, model: MixedDiscoveryModel, card: MangaCard, visible: Boolean, open: (String, String) -> Unit) {
     val identity by session.identity.collectAsStateWithLifecycle()
     val visibility by session.state.collectAsStateWithLifecycle()
     val metadata = model.featured
     val revision = metadata.revision
-    val lifecycle by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    LaunchedEffect(identity, card.key, visible, visibility.foreground, visibility.visibilityEpoch, revision, lifecycle) {
-        if (visible && visibility.foreground && lifecycle == androidx.lifecycle.Lifecycle.State.RESUMED) metadata.load(card)
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    LaunchedEffect(metadata, identity, card.key, visible, visibility.foreground, visibility.visibilityEpoch, revision, lifecycle) {
+        if (visible && visibility.foreground && lifecycle == Lifecycle.State.RESUMED) metadata.load(card)
     }
     val loaded = metadata.books[card.key]
     val information = loaded?.info
     val error = metadata.errors[card.key]
     val tags = information?.tags.orEmpty().ifEmpty { card.sourceTags.orEmpty() }
         .map(String::trim).filter(String::isNotEmpty)
-    // Presentation only: publication status must not become a genre or blacklist rule.
-    val displayTags = tags.ifEmpty {
-        if (information?.detailsReady != true) emptyList() else listOf(when {
-            information.isFinished -> "已完结"
-            information.status.trim().uppercase(java.util.Locale.ROOT) in setOf("连载", "連載", "连载中", "連載中", "ONGOING") -> "连载中"
-            information.status.trim().uppercase(java.util.Locale.ROOT) in setOf("暂停", "暂停连载", "HIATUS") -> "暂停连载"
-            information.status.trim().uppercase(java.util.Locale.ROOT) in setOf("已弃坑", "ABANDONED") -> "已弃坑"
-            else -> "状态未知"
-        })
+    val chapter = homeUpdateChapter(card.latestChapter, loaded?.chapters)
+    val updated = card.updatedAt?.takeIf(String::isNotBlank) ?: information?.takeIf { it.contentUpdated }?.updated
+    val date = updated?.takeIf(String::isNotBlank)?.let { updateDate(it, " 更新") }?.takeUnless { it == "日期未提供" }
+    if (error != null && visible) {
+        ToastEffect(error, NoticeTone.ERROR, actionLabel = "重试", onAction = { metadata.retry(card.key) })
     }
-    Surface(onClick = { open(card.key.sourceId, card.key.mangaId) },
-        modifier = Modifier.recommendationCardFrame(layout), shape = ReadingSurfaceStyle.cardShape,
-        color = ReadingSurfaceStyle.card, border = ReadingSurfaceStyle.border) {
-        FeaturedCardFrame(cover = {
-            OnlineCover(model.library, card.key.sourceId, card.key.mangaId, fillWidth = true, integrated = true, coverUrl = card.coverUrl)
-            val caption = listOfNotNull(information?.status?.trim()?.takeIf(String::isNotEmpty),
-                loaded?.chapters?.let { "${it}话" }).joinToString(" · ")
-            if (caption.isNotEmpty()) Text(caption, Modifier.align(Alignment.BottomStart).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .75f))))
-                .padding(start = 6.dp, end = 4.dp, top = 12.dp, bottom = 4.dp),
-                color = Color.White, style = MaterialTheme.typography.labelSmall,
+    HomeFeaturedFrame(Modifier.clickable(role = Role.Button, onClickLabel = "查看《${card.title}》详情") {
+        open(card.key.sourceId, card.key.mangaId)
+    }, cover = {
+        OnlineCover(model.library, card.key.sourceId, card.key.mangaId, fillWidth = true, integrated = true, coverUrl = card.coverUrl)
+    }) { width ->
+        val author = information?.author?.takeIf(String::isNotBlank) ?: card.author
+        val byline = listOfNotNull(author.takeIf(String::isNotBlank), information?.status?.takeIf(String::isNotBlank))
+            .joinToString(" · ")
+        val summary = information?.summary
+        val hasUpdate = chapter != null || date != null
+        // Reserve the update line before measuring a long title in a fixed-height card with tags.
+        val fitTitle = hasUpdate && tags.isNotEmpty() && LocalDensity.current.fontScale < featuredLargeTextScale
+        Column(if (fitTitle) Modifier.weight(1f) else Modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(discoverySourceName(card.key.sourceId),
+                Modifier.background(ReadingSurfaceStyle.action, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = ReadingSurfaceStyle.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(card.title, if (fitTitle) Modifier.weight(1f, fill = false) else Modifier,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.5.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold),
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (error != null) TextButton({ metadata.retry(card.key) }, Modifier.align(Alignment.TopCenter)
-                .fillMaxWidth().background(MaterialTheme.colorScheme.surface.copy(alpha = .94f)),
-                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)) {
-                Text("$error，重试", style = MaterialTheme.typography.labelSmall, maxLines = 2)
+            if (byline.isNotBlank()) Text(byline, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                color = ReadingSurfaceStyle.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (tags.isNotEmpty()) ReadingTagBadges(tags, width)
+            else if (!hasUpdate && !summary.isNullOrBlank()) {
+                Text(summary, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), color = ReadingSurfaceStyle.muted,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-        }) { width ->
-            RecommendationInfo(layout, width, card.title, information?.author?.takeIf(String::isNotBlank) ?: card.author,
-                displayTags, information?.summary.orEmpty())
         }
-    }
-}
-
-@Composable
-private fun RecommendationInfo(layout: RecommendationLayout, width: Dp, title: String, author: String, tags: List<String>,
-    summary: String, placeholder: Boolean = false) {
-    val ink = ReadingSurfaceStyle.muted
-    val density = LocalDensity.current
-    val titleText = remember(title) { title.replace(Regex("\\s+"), " ").trim() }
-    // Four text lines shared by the title and synopsis, at the same line height.
-    val titleStyle = layout.title
-    val summaryStyle = layout.summary
-    val measurer = rememberTextMeasurer()
-    val widthPx = with(density) { width.roundToPx() }
-    val titleLines = if (placeholder) 2 else measurer.measure(titleText, style = titleStyle, maxLines = 2,
-        overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = widthPx)).lineCount.coerceIn(1, 2)
-    val summaryLines = 4 - titleLines
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        RecommendationSlot(layout.textLine * titleLines, placeholder, .88f) {
-            Text(titleText, Modifier.fillMaxWidth(), style = titleStyle, maxLines = titleLines, overflow = TextOverflow.Ellipsis)
-        }
-        RecommendationSlot(layout.authorHeight, placeholder, .55f) {
-            Text(author, style = layout.metadata, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        RecommendationSlot(layout.badgeHeight, placeholder, .8f) {
-            ReadingTagBadges(tags, width)
-        }
-        RecommendationSlot(layout.textLine * summaryLines, placeholder, .96f) {
-            Text(summary.replace(Regex("\\s+"), " ").trim(), Modifier.fillMaxWidth(), style = summaryStyle, color = ink, maxLines = summaryLines,
-                overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-/** Loading bars follow the same text slots as the final content. */
-@Composable
-private fun RecommendationSlot(height: Dp, placeholder: Boolean, fraction: Float, content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(height), contentAlignment = Alignment.CenterStart) {
-        content()
-        if (placeholder) Row(Modifier.matchParentSize()) {
-            ReadPlaceholder(Modifier.fillMaxWidth(fraction).fillMaxHeight())
+        if (hasUpdate) {
+            if (!fitTitle) Spacer(Modifier.weight(1f, fill = true))
+            BookMetadataLine(listOfNotNull(chapter?.let { "更新至 $it" }, date).joinToString(" · "), highlighted = true)
         }
     }
 }

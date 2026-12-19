@@ -3,7 +3,6 @@ package com.flux.manga.ui.pages
 import android.app.Application
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -224,16 +223,13 @@ internal fun mixedModel(session: WorldSession, komgaId: String?, section: Discov
 internal fun MixedFeedSummary(model: MixedDiscoveryModel, section: DiscoverySection, open: (String, String) -> Unit, sources: () -> Unit) {
     val state by model.feed.state.collectAsStateWithLifecycle()
     val cards = mixedCards(model.feed.sources, state.results)
-    CompactFeedFeedback(model.feed, state, model.resultFeeds, sources, showAction = false)
-    if (cards.isEmpty() && state.busy) ReadLayoutPlaceholder()
-    if (cards.isEmpty() && !state.busy && state.results.values.any { it.error != null }) {
-        ReadFailure(state.results.values.mapNotNull { it.error }.distinct().joinToString("\n")) {
-            model.resultFeeds.filter { state.results[it.id]?.error != null }.forEach { model.feed.refresh(it.id) }
-        }
+    val feeds = model.resultFeeds
+    if (cards.isEmpty()) {
+        MixedResultEmpty(model.feed, feeds, state, columns = 3, filtered = false, clear = {}, emptyText = "暂无作品")
+    } else {
+        CompactFeedFeedback(model.feed, state, feeds, sources, showAction = false)
+        key(section, cards.first().key.world) { HomeDiscoveryRail(model, cards, section, open) }
     }
-    if (cards.isEmpty() && !hasMixedFeedback(state)) Text(if (model.feed.sources.isEmpty()) "当前没有启用支持此栏目的图源" else "暂无作品", style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
-    key(section, cards.firstOrNull()?.key?.world) { HomeDiscoveryRail(model, cards, section, open) }
 }
 
 @Composable
@@ -244,7 +240,8 @@ internal fun MixedFeedPage(session: WorldSession, komgaId: String?, section: Dis
     else if (section == DiscoverySection.RECOMMENDATIONS)
         "展示拷贝与包子的图源推荐，保留原站顺序。"
     else "展示拷贝、包子与 Komga 的更新，含作品资料更新。"
-    MixedBookList(mixedModel(session, komgaId, section), section.title, back, sources, open, help, configurationError, retryConfiguration, grid = true)
+    MixedBookList(mixedModel(session, komgaId, section), section.title, back, sources, open, help, configurationError, retryConfiguration,
+        grid = true, showUpdates = section == DiscoverySection.UPDATES)
 }
 
 @Composable
@@ -264,43 +261,49 @@ internal fun MixedTagBooksPage(session: WorldSession, route: UnifiedTagResults, 
 
 @Composable
 private fun MixedBookList(model: MixedDiscoveryModel, title: String, back: () -> Unit, sources: () -> Unit,
-    open: (String, String) -> Unit, help: String, configurationError: Boolean = false, retryConfiguration: () -> Unit = {}, grid: Boolean = false, allSources: Boolean = false) {
+    open: (String, String) -> Unit, help: String, configurationError: Boolean = false, retryConfiguration: () -> Unit = {}, grid: Boolean = false, allSources: Boolean = false, showUpdates: Boolean = false) {
     val state by model.feed.state.collectAsStateWithLifecycle()
     val feeds = model.resultFeeds
-    var selectedSource by rememberSaveable(feeds) { mutableStateOf<String?>(null) }
+    var selectedSource by rememberSaveable(feeds.map { it.id }) { mutableStateOf<String?>(null) }
     var showSources by rememberSaveable { mutableStateOf(false) }
     val activeSource = selectedSource?.takeIf { source -> !allSources && feeds.any { it.sourceId == source } }
     val visibleFeeds = resultScope(feeds, activeSource)
-    val cards = mixedCards(visibleFeeds.map { it.id }, state.results)
+    val visibleIds = visibleFeeds.map { it.id }
+    val visibleState = if (activeSource == null) state else state.copy(results = state.results.filterKeys { it in visibleIds })
+    val cards = mixedCards(visibleIds, visibleState.results)
     val scroll = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val selectSource: (String?) -> Unit = { selectedSource = it; scope.launch { scroll.scrollToItem(0) } }
     if (showSources) MixedSourceStatusDialog(model.feed, state, feeds, sources, { showSources = false })
+    if (configurationError) {
+        ToastEffect("部分图源配置读取失败，其他作品仍可使用。", NoticeTone.ERROR, actionLabel = "重试", onAction = retryConfiguration)
+    }
+    if (hasMixedFeedback(visibleState)) {
+        CompactFeedFeedback(model.feed, visibleState, visibleFeeds, sources, onOpenStatus = { showSources = true })
+    }
     BookResultsLayout(enabled = grid) { columns ->
-        ReferenceRefreshColumn(refreshing = state.busy, refresh = { visibleFeeds.filter { state.results[it.id]?.unsupported != true }.forEach { model.feed.refresh(it.id) }; if (configurationError) retryConfiguration() }, refreshEnabled = true, modifier = Modifier.fillMaxSize().testTag("mixed-book-list"), state = scroll,
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ReferenceRefreshColumn(refreshing = visibleState.busy, refresh = {
+            visibleFeeds.filter { visibleState.results[it.id]?.unsupported != true }.forEach { model.feed.refresh(it.id) }
+            if (configurationError) retryConfiguration()
+        }, modifier = Modifier.fillMaxSize().testTag("mixed-book-list"), state = scroll,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item("heading") { SettingsHeading(title, "", back, actions = {
                 ResultActionsMenu(sources = sources, sourceStatus = { showSources = true },
                     help = if (allSources) help else "$help\n\n下拉刷新，滑到底部自动加载更多。数量为已加载作品。")
             }) }
-            if (configurationError) item("configuration-error") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RequestFeedback("部分图源配置读取失败，其他作品仍可使用。", color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = feedbackAttempt(retryConfiguration)) { Text("重试读取配置") }
-            } }
             item("filter") {
                 if (allSources) MixedResultCount(cards.size) else ResultSourceFilter(feeds, activeSource, cards.size, selectSource)
             }
-            if (cards.isEmpty() || hasMixedFeedback(state)) item("status") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (cards.isNotEmpty()) CompactFeedFeedback(model.feed, state, feeds, sources)
-                else {
-                    MixedRequestControls(model.feed, state, feeds)
-                    MixedResultEmpty(visibleFeeds, state, cards.size, activeSource != null, { selectSource(null) }, "暂无作品")
-                }
-            } }
-            bookGridItems(cards, columns, { "${it.key.sourceId}:${it.key.mangaId}" }, warm = model.library::warmCover) {
-                if (grid) DiscoveryGridBook(model.library, it, open) else DiscoveryFeedBook(model.library, it, open)
+            if (cards.isEmpty()) item("empty") {
+                MixedResultEmpty(model.feed, visibleFeeds, visibleState, columns, activeSource != null,
+                    { selectSource(null) }, "暂无作品")
             }
-            item("more") { MixedPagination(model.feed, state, scroll, visibleFeeds) }
+            bookGridItems(cards, columns, { "${it.key.sourceId}:${it.key.mangaId}" }, warm = model.library::warmCover) {
+                if (showUpdates) HomeUpdateGridBook(model, it, open)
+                else DiscoveryGridBook(model.library, it, open)
+            }
+            item("more") { MixedPagination(model.feed, visibleState, scroll, visibleFeeds) }
         }
     }
 }

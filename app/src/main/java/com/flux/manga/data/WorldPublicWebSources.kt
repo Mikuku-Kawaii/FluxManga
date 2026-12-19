@@ -104,29 +104,46 @@ internal class PublicWebClient(private val session: WorldSession, private val si
         key(id ?: throw SourceException.InvalidResponse())
         return id
     }
-    override suspend fun search(input: String, page: SourcePageRequest, tag: String?, updates: Boolean): SourceCardPage = withContext(Dispatchers.IO) {
-        active(); ensureActive()
-        val number = when (page) {
-            SourcePageRequest.Start -> 1
-            is SourcePageRequest.Page -> page.number.toInt().also { if (it !in 1..10000) throw SourceException.InvalidRequest() }
-            else -> throw SourceException.InvalidRequest()
+    private fun pageNumber(page: SourcePageRequest): Int = when (page) {
+        SourcePageRequest.Start -> 1
+        is SourcePageRequest.Page -> page.number.toInt().also { if (it !in 1..10000) throw SourceException.InvalidRequest() }
+        else -> throw SourceException.InvalidRequest()
+    }
+    private fun next(number: Int, hasMore: Boolean) =
+        if (hasMore) SourceContinuation.Next(SourcePageRequest.Page((number + 1).toUInt())) else SourceContinuation.End
+
+    private fun guaziPage(document: Document, number: Int, tag: String? = null): SourceCardPage {
+        val cards = document.select("article.card").map { item ->
+            val a = item.selectFirst("a.cover-wrap") ?: throw SourceException.InvalidResponse()
+            val id = linkId(a.attr("href"))
+            val title = item.selectFirst("h3 a")?.text()?.takeIf(String::isNotBlank) ?: throw SourceException.InvalidResponse()
+            cover(id, item.selectFirst("img.cover")?.absUrl("src"))
+            MangaCard(key(id), title, null, true, sourceTags = tag?.let(::listOf))
         }
+        if (cards.isEmpty() && document.selectFirst("nav.pager, .empty, .empty-state, .no-results") == null &&
+            !document.text().contains("暂无") && !document.text().contains("没有找到")) throw SourceException.InvalidResponse()
+        return SourceCardPage(cards.distinctBy { it.key }, next(number, document.select("nav.pager a").any { it.text() == ">" }))
+    }
+
+    override suspend fun search(input: String, page: SourcePageRequest, tag: String?, updates: Boolean,
+        ranking: RankingPeriod?): SourceCardPage = withContext(Dispatchers.IO) {
+        active(); ensureActive()
+        if (ranking != null && input.isNotBlank() && !supportsRankedSearch(site.sourceId, ranking)) throw SourceException.Unsupported(SourceOperation.SEARCH)
+        val number = pageNumber(page)
         val category = tag?.let { site.tags[it] ?: throw SourceException.InvalidRequest() }
-        fun next(hasMore: Boolean) = if (hasMore) SourceContinuation.Next(SourcePageRequest.Page((number + 1).toUInt())) else SourceContinuation.End
         when (site) {
             PublicWebSite.GUAZI -> {
-                val document = doc("category.php?sort=${if (updates) "update" else "hits"}&page=$number" +
-                    (if (input.isNotBlank()) "&keyword=${encode(input)}" else "") + (category?.let { "&cid=$it" } ?: ""))
-                val cards = document.select("article.card").map { item ->
-                    val a = item.selectFirst("a.cover-wrap") ?: throw SourceException.InvalidResponse()
-                    val id = linkId(a.attr("href"))
-                    val title = item.selectFirst("h3 a")?.text()?.takeIf(String::isNotBlank) ?: throw SourceException.InvalidResponse()
-                    cover(id, item.selectFirst("img.cover")?.absUrl("src"))
-                    MangaCard(key(id), title, null, true, sourceTags = tag?.let(::listOf))
+                if (ranking != null && updates) throw SourceException.InvalidRequest()
+                val sort = when {
+                    updates -> "update"
+                    ranking == RankingPeriod.DAY -> "daily"
+                    ranking == RankingPeriod.TOTAL -> "hits"
+                    ranking != null -> throw SourceException.Unsupported(SourceOperation.SEARCH)
+                    else -> "hits"
                 }
-                if (cards.isEmpty() && document.selectFirst("nav.pager, .empty, .empty-state, .no-results") == null &&
-                    !document.text().contains("暂无") && !document.text().contains("没有找到")) throw SourceException.InvalidResponse()
-                SourceCardPage(cards.distinctBy { it.key }, next(document.select("nav.pager a").any { it.text() == ">" }))
+                val document = doc("category.php?sort=$sort&page=$number" +
+                    (if (input.isNotBlank()) "&keyword=${encode(input)}" else "") + (category?.let { "&cid=$it" } ?: ""))
+                guaziPage(document, number, tag)
             }
             PublicWebSite.KUAIKAN -> {
                 val data: List<JSONObject>
@@ -150,7 +167,7 @@ internal class PublicWebClient(private val session: WorldSession, private val si
                             .ifBlank { item.optJSONObject("user")?.optString("nickname").orEmpty() },
                         latestChapter = item.optString("latest_comic_title").takeIf { it.isNotBlank() && it != "null" },
                         sourceTags = item.publicTags("category") ?: item.publicTags("tags") ?: tag?.let(::listOf))
-                }.distinctBy { it.key }, next(more))
+                }.distinctBy { it.key }, next(number, more))
             }
             PublicWebSite.MANHUAGUI -> {
                 val path = if (input.isNotBlank()) "s/${encode(input)}_p$number.html"
@@ -168,11 +185,50 @@ internal class PublicWebClient(private val session: WorldSession, private val si
                     MangaCard(key(id), title, null, true, updatedAt = date, sourceTags = tag?.let(::listOf))
                 }
                 if (cards.isEmpty() && document.selectFirst("#contList, .book-result") == null) throw SourceException.InvalidResponse()
-                SourceCardPage(cards.distinctBy { it.key }, next(document.selectFirst("span.current + a") != null))
+                SourceCardPage(cards.distinctBy { it.key }, next(number, document.selectFirst("span.current + a") != null))
             }
         }.also { ensureActive(); active() }
     }
     override suspend fun recommendations(page: SourcePageRequest) = search("", page)
+
+    override suspend fun ranking(period: RankingPeriod, page: SourcePageRequest): SourceCardPage = withContext(Dispatchers.IO) {
+        active(); ensureActive()
+        when (site) {
+            PublicWebSite.GUAZI -> {
+                val sort = when (period) {
+                    RankingPeriod.DAY -> "daily"
+                    RankingPeriod.TOTAL -> "hits"
+                    else -> throw SourceException.Unsupported(SourceOperation.RECOMMENDATIONS)
+                }
+                val number = pageNumber(page)
+                guaziPage(doc("category.php?sort=$sort&page=$number"), number)
+            }
+            PublicWebSite.KUAIKAN -> {
+                if (period != RankingPeriod.TOTAL) throw SourceException.Unsupported(SourceOperation.RECOMMENDATIONS)
+                search("", page)
+            }
+            PublicWebSite.MANHUAGUI -> {
+                if (page != SourcePageRequest.Start) throw SourceException.InvalidRequest()
+                val document = doc(when (period) {
+                    RankingPeriod.DAY -> "rank/"
+                    RankingPeriod.WEEK -> "rank/week.html"
+                    RankingPeriod.MONTH -> "rank/month.html"
+                    RankingPeriod.TOTAL -> "rank/total.html"
+                })
+                val cards = document.select("td.rank-title").mapNotNull { cell ->
+                    val a = cell.selectFirst("a[href]") ?: return@mapNotNull null
+                    val id = linkId(a.attr("href"))
+                    val title = a.attr("title").ifBlank { a.text() }
+                    if (title.isBlank()) throw SourceException.InvalidResponse()
+                    val img = cell.closest("tr")?.selectFirst("img")
+                    cover(id, img?.absUrl("data-src")?.takeIf(String::isNotBlank) ?: img?.absUrl("src"))
+                    MangaCard(key(id), title, null, true)
+                }
+                if (cards.isEmpty() && document.selectFirst(".rank-list, table") == null) throw SourceException.InvalidResponse()
+                SourceCardPage(cards.distinctBy { it.key }, SourceContinuation.End)
+            }
+        }.also { ensureActive(); active() }
+    }
 
     override suspend fun detail(mangaId: String): BaoziBook = withContext(Dispatchers.IO) {
         val manga = key(mangaId)

@@ -2,6 +2,12 @@ package com.flux.manga.ui.pages
 
 import android.app.Application
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -87,10 +93,11 @@ internal fun ReadingSettingsContent(world: PrototypeWorld, state: ReadingSetting
     select: (ReadingMode) -> Unit, save: () -> Unit, retry: () -> Unit, back: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize().testTag("reading-settings"), contentPadding = SettingsPagePadding,
         verticalArrangement = SettingsSectionSpacing) {
-        item { SettingsHeading("阅读方式", "", back,
+        item { SettingsHeading("阅读设置", "", back,
             backModifier = Modifier.testTag("settings-back")) }
-        item { Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            state.stored?.let { Text("当前默认：${it.label}", style = MaterialTheme.typography.titleMedium) }
+        item { SettingsSummary {
+            Text("默认阅读方式", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            state.stored?.let { Text(it.label, style = MaterialTheme.typography.headlineMedium) }
             Text("用于尚未选定阅读方式的作品。", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         } }
@@ -104,8 +111,8 @@ internal fun ReadingSettingsContent(world: PrototypeWorld, state: ReadingSetting
             SettingsPanel {
                 Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ReadingMode.entries.forEach { mode ->
-                        SettingsChoiceRow(mode.label, state.draft == mode, { select(mode) },
-                            Modifier.testTag("reading-default-${mode.name}"), mode.description, !state.saving)
+                        ReadingModeOption(mode, state.draft == mode, { select(mode) },
+                            Modifier.testTag("reading-default-${mode.name}"), !state.saving)
                     }
                 }
             }
@@ -128,5 +135,61 @@ internal fun ReadingSettingsContent(world: PrototypeWorld, state: ReadingSetting
             Text("用于尚未设置阅读方式的作品，也可在阅读器中单独调整。")
             Text("默认方式需点击保存，阅读操作开关即时生效。")
         } } }
+    }
+}
+
+/** Page order is shown alongside the localized description, including continuous scrolling. */
+@Composable
+internal fun ReadingModeOption(mode: ReadingMode, selected: Boolean, select: () -> Unit,
+    modifier: Modifier, enabled: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val ink = if (selected) colors.primary else colors.onSurfaceVariant
+    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
+        color = if (selected) colors.primaryContainer else colors.surface,
+        contentColor = colors.onSurface, border = if (selected) null else ReadingSurfaceStyle.border) {
+        Row(Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = select)
+            .padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Canvas(Modifier.size(40.dp)) {
+                val stroke = 1.5.dp.toPx()
+                val radius = CornerRadius(2.dp.toPx())
+                fun page(x: Float, y: Float, w: Float, h: Float) {
+                    drawRoundRect(ink, Offset(size.width * x, size.height * y), Size(size.width * w, size.height * h),
+                        radius, style = Stroke(stroke))
+                }
+                fun line(x: Float, y: Float, x2: Float, y2: Float) =
+                    drawLine(ink, Offset(size.width * x, size.height * y), Offset(size.width * x2, size.height * y2),
+                        stroke, StrokeCap.Round)
+                when (mode) {
+                    ReadingMode.LTR, ReadingMode.RTL -> {
+                        page(.06f, .11f, .39f, .57f)
+                        page(.55f, .11f, .39f, .57f)
+                        val end = if (mode == ReadingMode.LTR) .8f else .2f
+                        val arm = if (mode == ReadingMode.LTR) .68f else .32f
+                        line(.2f, .85f, .8f, .85f)
+                        line(end, .85f, arm, .75f)
+                        line(end, .85f, arm, .95f)
+                    }
+                    ReadingMode.VERTICAL, ReadingMode.STRIP -> {
+                        if (mode == ReadingMode.STRIP) {
+                            page(.11f, .05f, .52f, .9f)
+                            line(.12f, .32f, .61f, .32f)
+                            line(.12f, .69f, .61f, .69f)
+                        } else {
+                            page(.11f, .05f, .52f, .39f)
+                            page(.11f, .56f, .52f, .39f)
+                        }
+                        line(.82f, .16f, .82f, .84f)
+                        line(.82f, .84f, .72f, .72f)
+                        line(.82f, .84f, .92f, .72f)
+                    }
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(mode.label, style = MaterialTheme.typography.titleMedium)
+                Text(mode.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            SelectionMark(selected, enabled)
+        }
     }
 }

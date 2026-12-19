@@ -14,6 +14,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -36,7 +37,7 @@ internal fun LiquidDockMaterial(
     source: GraphicsLayer?, filtered: GraphicsLayer?, filteredOrigin: Offset, host: LayoutCoordinates?,
     circleSize: Dp, gap: Dp, frame: () -> DockMaterialFrame,
     observeContentChanges: () -> Unit, onFailure: (String) -> Unit,
-    theme: LiquidThemePalette,
+    themeProgress: Float,
 ) {
     // No sensitive pixels are retained here: all graphics layers belong to this composition.
     var position by remember { mutableStateOf(Offset.Zero) }
@@ -59,11 +60,26 @@ internal fun LiquidDockMaterial(
         }
     }
     if (Build.VERSION.SDK_INT >= 33) {
-        SdfDockMaterial(aligned, palette, effects, origin, frame, sampling, background, onFailure, theme)
+        SdfDockMaterial(aligned, palette, effects, origin, frame, sampling, background, onFailure, themeProgress)
     } else {
-        ThresholdDockMaterial(aligned, palette, effects, origin, frame, sampling, background, theme)
+        ThresholdDockMaterial(aligned, palette, effects, origin, frame, background, themeProgress)
     }
 }
+
+private fun Size.materialExtent(origin: Offset) = IntSize(
+    ceil(width - origin.x * 2).toInt(), ceil(height - origin.y * 2).toInt(),
+)
+
+@Immutable
+private data class SdfUniformKey(
+    val geometry: DockMaterialFrame,
+    val palette: GlassPalette,
+    val effects: DockEffects,
+    val sampling: Boolean,
+    val themeProgress: Float,
+    val extent: IntSize,
+    val origin: Offset,
+)
 
 @RequiresApi(33)
 @Composable
@@ -71,54 +87,75 @@ private fun SdfDockMaterial(
     modifier: Modifier, palette: GlassPalette, effects: DockEffects, origin: Offset,
     frame: () -> DockMaterialFrame, sampling: Boolean, background: DrawScope.() -> Unit,
     onFailure: (String) -> Unit,
-    theme: LiquidThemePalette,
+    themeProgress: Float,
 ) {
     // A malformed / unsupported driver shader cannot remove navigation or change preferences.
-    val shader = remember { runCatching { RuntimeShader(LiquidMaterialShader) }.getOrNull() }
+    var failed by remember { mutableStateOf(false) }
+    val shader = if (!failed) remember { runCatching { RuntimeShader(LiquidMaterialShader) }.getOrNull() } else null
     if (shader == null) {
         LaunchedEffect(Unit) { onFailure("增强材质暂不可用，已使用基础外观。重开应用后可再次尝试。") }
         return
     }
     val layer = rememberGraphicsLayer()
     Box(modifier.drawWithCache {
-        val extent = IntSize(ceil(size.width - origin.x * 2).toInt(), ceil(size.height - origin.y - origin.x).toInt())
+        val extent = size.materialExtent(origin)
         val radius = GlassTokens.FusionRadiusDp.dp.toPx()
         val stroke = GlassTokens.ContourWidthDp.dp.toPx()
-        val edge = if (effects.frostedLens) 8.dp.toPx() else GlassTokens.RefractionEdgeDp.dp.toPx()
-        var lastGeometry: DockMaterialFrame? = null
-        var cachedEffect: androidx.compose.ui.graphics.RenderEffect? = null
+        val frosted = effects.frostedLens
+        val refract = sampling && effects.refractionEnabled(33)
+        val edge = if (frosted) 16.dp.toPx() else GlassTokens.RefractionEdgeDp.dp.toPx()
+        val amount = if (frosted) 12.dp.toPx() else GlassTokens.RefractionAmountDp.dp.toPx()
+        val magnification = if (frosted) .01f else .02f
+        val highlight = if (frosted) .70f else 1f
+        val rimBright = lerp(Color.White.copy(alpha = if (frosted) .74f else .90f),
+            Color.White.copy(alpha = if (frosted) .30f else .42f), themeProgress)
+        val rimDim = lerp(Color(0xFF0E1420).copy(alpha = if (frosted) .09f else .12f),
+            Color.Black.copy(alpha = .32f), themeProgress)
+        val shadowColor = if (!effects.lowEffects) lerp(Color(0xFF0E1420).copy(alpha = if (frosted) .14f else .12f),
+            Color.Black.copy(alpha = if (frosted) .46f else .42f), themeProgress).toArgb()
+        else android.graphics.Color.TRANSPARENT
+        var lastUniforms: SdfUniformKey? = null
         onDrawBehind {
             val geometry = frame()
-            // RenderEffect snapshots uniforms. Rewrap only when shape/material/size changes;
-            // scrolling the shared source does not rebuild the effect or shader program.
-            if (geometry != lastGeometry) {
-            fun bounds(name: String, b: MaterialBounds) = shader.setFloatUniform(name,
-                b.left - origin.x, b.top - origin.y, b.right - origin.x, b.bottom - origin.y)
-            bounds("circle", geometry.circle); bounds("pod", geometry.pod); bounds("bud", geometry.bud)
-            shader.setFloatUniform("cornerRadii", geometry.circle.radius, geometry.pod.radius, geometry.bud.radius)
-            shader.setFloatUniform("resolution", extent.width.toFloat(), extent.height.toFloat())
-            shader.setFloatUniform("mergeRadius", if (effects.fusionEnabled) radius * geometry.fusionScale else 0f)
-            shader.setFloatUniform("strokeWidth", stroke)
-            shader.setFloatUniform("edgeWidth", edge)
-            shader.setFloatUniform("refractionAmount", if (sampling && effects.refractionEnabled(33))
-                { if (effects.frostedLens) 2.dp.toPx() else GlassTokens.RefractionAmountDp.dp.toPx() } else 0f)
-            shader.setFloatUniform("lensMagnification", if (effects.frostedLens) .02f else 0f)
-            shader.setFloatUniform("innerWidth", 2.dp.toPx())
-            shader.setFloatUniform("highlight", if (effects.highlightEnabled(33)) { if (effects.frostedLens) .40f else 1f } else 0f)
-            shader.setFloatUniform("sampled", if (sampling) 1f else 0f)
-            shader.setColorUniform("fillColor", palette.fill.toArgb())
-            shader.setColorUniform("tintColor", palette.tint.copy(alpha = if (effects.tint) palette.tintAlpha else 0f).toArgb())
-            shader.setColorUniform("outlineColor", if (effects.highlightEnabled(33)) android.graphics.Color.TRANSPARENT else palette.outline.toArgb())
-            shader.setColorUniform("rimBright", Color.White.toArgb())
-            shader.setColorUniform("rimDim", Color.Black.copy(alpha = .18f).toArgb())
-            cachedEffect = RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
-            lastGeometry = geometry
+            // RenderEffect snapshots uniforms. Keep the effect on the layer when only content scrolls.
+            val uniforms = SdfUniformKey(geometry, palette, effects, sampling, themeProgress, extent, origin)
+            if (uniforms != lastUniforms) {
+                try {
+                    fun bounds(name: String, b: MaterialBounds) = shader.setFloatUniform(name,
+                        b.left - origin.x, b.top - origin.y, b.right - origin.x, b.bottom - origin.y)
+                    bounds("circle", geometry.circle)
+                    bounds("pod", geometry.pod)
+                    bounds("bud", geometry.bud)
+                    shader.setFloatUniform("cornerRadii", geometry.circle.radius, geometry.pod.radius, geometry.bud.radius)
+                    shader.setFloatUniform("resolution", extent.width.toFloat(), extent.height.toFloat())
+                    shader.setFloatUniform("mergeRadius", if (effects.fusionEnabled) radius * geometry.fusionScale else 0f)
+                    shader.setFloatUniform("strokeWidth", stroke)
+                    shader.setFloatUniform("edgeWidth", edge)
+                    shader.setFloatUniform("refractionAmount", if (refract) amount else 0f)
+                    shader.setFloatUniform("lensMagnification", if (refract) magnification else 0f)
+                    shader.setFloatUniform("depthEffect", if (refract) (if (frosted) .35f else 1f) else 0f)
+                    shader.setFloatUniform("dispersionAmount", if (refract && !frosted) 1.2.dp.toPx() else 0f)
+                    shader.setFloatUniform("innerWidth", 2.dp.toPx())
+                    shader.setFloatUniform("highlight", if (effects.highlightEnabled(33)) highlight else 0f)
+                    shader.setFloatUniform("sampled", if (sampling) 1f else 0f)
+                    shader.setColorUniform("fillColor", palette.fill.toArgb())
+                    shader.setColorUniform("tintColor", palette.tint.copy(alpha = if (effects.tint) palette.tintAlpha else 0f).toArgb())
+                    shader.setColorUniform("outlineColor", palette.outline.toArgb())
+                    shader.setColorUniform("rimBright", rimBright.toArgb())
+                    shader.setColorUniform("rimDim", rimDim.toArgb())
+                    shader.setFloatUniform("shadowOffsetY", 4.dp.toPx())
+                    shader.setFloatUniform("shadowRadius", 11.dp.toPx())
+                    shader.setColorUniform("shadowColor", shadowColor)
+                    layer.renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
+                    lastUniforms = uniforms
+                } catch (_: RuntimeException) {
+                    layer.renderEffect = null
+                    failed = true
+                }
             }
-            layer.renderEffect = cachedEffect
             layer.record(size = extent) {
                 // A nonempty input is required even when only the procedural silhouette is drawn.
-                drawRect(palette.background)
-                background()
+                if (sampling) background() else drawRect(palette.background)
             }
             translate(origin.x, origin.y) { drawLayer(layer) }
         }
@@ -129,9 +166,9 @@ private fun SdfDockMaterial(
 @Composable
 private fun ThresholdDockMaterial(
     modifier: Modifier, palette: GlassPalette, effects: DockEffects, origin: Offset,
-    frame: () -> DockMaterialFrame, sampling: Boolean, background: DrawScope.() -> Unit,
-    theme: LiquidThemePalette,
+    frame: () -> DockMaterialFrame, background: DrawScope.() -> Unit, themeProgress: Float,
 ) {
+    val shadowLayer = if (effects.lowEffects) null else rememberGraphicsLayer()
     val mask = rememberGraphicsLayer()
     val contour = rememberGraphicsLayer()
     val material = rememberGraphicsLayer()
@@ -139,18 +176,24 @@ private fun ThresholdDockMaterial(
     val innerContour = rememberGraphicsLayer()
     val thicknessMaterial = rememberGraphicsLayer()
     Box(modifier.drawWithCache {
-        val extent = IntSize(ceil(size.width - origin.x * 2).toInt(), ceil(size.height - origin.y - origin.x).toInt())
+        val extent = size.materialExtent(origin)
+        val shadowColor = lerp(Color(0xFF0E1420).copy(alpha = .12f), Color.Black.copy(alpha = .38f), themeProgress)
+        shadowLayer?.let {
+            val blur = 8.dp.toPx()
+            it.renderEffect = RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.DECAL).asComposeRenderEffect()
+            // Apply opacity to the whole silhouette so overlapping lobes cast one shadow.
+            it.alpha = shadowColor.alpha
+        }
         val radius = GlassTokens.ThresholdBlurDp.dp.toPx()
         val stroke = GlassTokens.ContourWidthDp.dp.toPx()
-        val rimSize = androidx.compose.ui.geometry.Size(extent.width.toFloat(), extent.height.toFloat())
-        val rim = if (effects.highlight) { if (effects.frostedLens) opticalRimBrush(rimSize) else classicOpticalRimBrush(rimSize) }
-            else Brush.linearGradient(listOf(palette.outline, palette.outline))
+        val rimSize = Size(extent.width.toFloat(), extent.height.toFloat())
+        val rim = if (effects.frostedLens) opticalRimBrush(rimSize) else classicOpticalRimBrush(rimSize)
         var lastRadius = -1f
         var threshold: androidx.compose.ui.graphics.RenderEffect? = null
         var ring: androidx.compose.ui.graphics.RenderEffect? = null
         var innerRing: androidx.compose.ui.graphics.RenderEffect? = null
-        val thickness = Brush.verticalGradient(0f to Color.White.copy(alpha = if (effects.frostedLens) .12f else .40f),
-            .15f to Color.Transparent, .85f to Color.Transparent, 1f to Color.Black.copy(alpha = if (effects.frostedLens) .06f else .18f),
+        val thickness = Brush.verticalGradient(0f to Color.White.copy(alpha = .22f),
+            .15f to Color.Transparent, .85f to Color.Transparent, 1f to Color.Black.copy(alpha = .08f),
             startY = -origin.y, endY = size.height - origin.y)
         onDrawBehind {
             val geometry = frame()
@@ -196,9 +239,17 @@ private fun ThresholdDockMaterial(
                 drawLayer(mask)
             }
             rimMaterial.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
-            rimMaterial.record(size = extent) { drawRect(rim); drawLayer(contour) }
+            rimMaterial.record(size = extent) {
+                drawRect(palette.outline)
+                if (effects.highlight) drawRect(rim)
+                drawLayer(contour)
+            }
             thicknessMaterial.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
             thicknessMaterial.record(size = extent) { drawRect(thickness); drawLayer(innerContour) }
+            if (shadowLayer != null) {
+                shadowLayer.record(size = extent) { silhouettes(geometry, origin, color = shadowColor.copy(alpha = 1f)) }
+                translate(origin.x, origin.y + 3.dp.toPx()) { drawLayer(shadowLayer) }
+            }
             translate(origin.x, origin.y) { drawLayer(material); drawLayer(thicknessMaterial); drawLayer(rimMaterial) }
         }
     })
@@ -214,12 +265,13 @@ private fun alphaThreshold(input: RenderEffect, threshold: Float): RenderEffect 
     return RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(matrix), input)
 }
 
-private fun DrawScope.silhouettes(frame: DockMaterialFrame, origin: Offset, innerStroke: Float? = null) {
+private fun DrawScope.silhouettes(frame: DockMaterialFrame, origin: Offset, innerStroke: Float? = null,
+    color: Color = Color.White) {
     fun draw(b: MaterialBounds) {
         val shape = Path().apply { addRoundRect(RoundRect(b.left - origin.x, b.top - origin.y,
             b.right - origin.x, b.bottom - origin.y, CornerRadius(b.radius))) }
-        if (innerStroke == null) drawPath(shape, Color.White)
-        else clipPath(shape) { drawPath(shape, Color.White, style = Stroke(innerStroke * 2f)) }
+        if (innerStroke == null) drawPath(shape, color)
+        else clipPath(shape) { drawPath(shape, color, style = Stroke(innerStroke * 2f)) }
     }
     if (frame.circle.radius > 0f) draw(frame.circle)
     draw(frame.pod)

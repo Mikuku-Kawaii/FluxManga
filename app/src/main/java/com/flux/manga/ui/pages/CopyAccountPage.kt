@@ -96,30 +96,27 @@ internal fun CopyAccountPage(session: WorldSession, back: () -> Unit, open: (Str
     ReferenceRefreshColumn(persistentFeedback = false, state = navigation.scroll, refreshing = state.busy, refresh = model::start, modifier = Modifier.fillMaxSize().imePadding().testTag("copy-account-page"), contentPadding = SettingsPagePadding,
         verticalArrangement = SettingsSectionSpacing) {
         item("heading") { SettingsHeading(navigation.title("拷贝漫画"), "", navigation::back) }
-        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, com.flux.manga.data.SourceKind.COPY) }
         sourceSettingsOverview(navigation,
             account = accountStatus(state.loaded, state.verified, state.hasCredential, state.busy) + state.username.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
             imports = { navigation.open(SourceSettingsSection.IMPORT) },
-            importSummary = if (unfinished) "有未完成任务，可继续导入" else "云收藏 · 支持全部或选中导入", connectionSummary = "其他账号连接方式")
+            importSummary = if (unfinished) "有未完成任务，可继续导入" else "云收藏 · 支持全部或选中导入")
+        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, com.flux.manga.data.SourceKind.COPY) }
 
         if (navigation.section == SourceSettingsSection.OVERVIEW) item("home-filter") {
             CopyHomeFilterSetting(session)
         }
 
-        if (navigation.section == SourceSettingsSection.ACCOUNT || navigation.section == SourceSettingsSection.CONNECTION) item("account") { AccountPanel(navigation.section.label) {
+        if (navigation.section == SourceSettingsSection.ACCOUNT) item("account") { SettingsPanel {
             AccountSummary(accountStatus(state.loaded, state.verified, state.hasCredential, state.busy),
                 "云收藏（当前接口范围）", state.username)
-            if (navigation.section == SourceSettingsSection.ACCOUNT) {
             WebAccountEntry("https://mangacopy.com/web/login?url=person%2Fhome", session = session, passwordScope = "copymanga", note =
                 "使用官方用户名登录或注册，成功后自动连接账号与云收藏。", enabled = state.loaded && !state.busy,
                 connect = { page, _, _ -> model.connectWebToken(page.copyToken()) },
                 autoConnectKey = { page, _, _ -> page.copyToken().takeIf(String::isNotBlank) },
                 afterConnected = model::start)
             if (state.hasCredential) SettingsTextButton(feedbackAttempt(model::start), enabled = state.loaded && !state.busy) { Text("检查账号状态") }
-            if (state.hasCredential) SettingsTextButton(model::logout, enabled = !state.busy) { Text("退出账号 · 保留书库") }
-            SettingsTextButton({ navigation.open(SourceSettingsSection.CONNECTION) }, enabled = !state.busy) { Text("其他连接方式") }
-            }
-            if (navigation.section == SourceSettingsSection.CONNECTION) {
+            if (state.hasCredential) SettingsTextButton(model::logout, enabled = !state.busy) { Text("退出登录 · 保留书库") }
+            SettingsDisclosure("其他登录方式", "账号和密码") {
                 AccountCredentials("copy", username, password, { username = it }, { password = it },
                     enabled = state.loaded && !state.busy, verified = state.verified, busy = state.busy,
                     login = { keyboard?.hide(); model.signIn(username, password) }, reload = model::start,

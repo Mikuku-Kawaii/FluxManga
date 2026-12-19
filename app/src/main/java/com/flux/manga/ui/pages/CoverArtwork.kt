@@ -1,19 +1,26 @@
 package com.flux.manga.ui.pages
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -28,26 +35,39 @@ import kotlinx.coroutines.isActive
 internal fun CoverArtwork(bitmap: Bitmap?, loading: Boolean, message: String, modifier: Modifier,
     retry: (() -> Unit)? = null, description: String? = null, contentScale: ContentScale = ContentScale.Crop,
     imageModifier: Modifier = Modifier, retryModifier: Modifier = Modifier, integrated: Boolean = false) {
-    // Integrated covers inherit clipping, outline and elevation from their containing card.
-    Surface(if (integrated) modifier else modifier.readingCardShadow(ReadingSurfaceStyle.coverShape),
+    // Integrated covers inherit their containing card's clipping and outline.
+    val placeholder = ReadingSurfaceStyle.placeholderSurface
+    Surface(modifier = modifier,
         shape = if (integrated) RectangleShape else ReadingSurfaceStyle.coverShape,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = if (integrated) null else androidx.compose.foundation.BorderStroke(1.dp, ReadingSurfaceStyle.coverOutline)) {
+        color = if (bitmap == null && loading) ReadingSurfaceStyle.card else placeholder,
+        border = if (integrated) null else BorderStroke(Dp.Hairline, ReadingSurfaceStyle.coverOutline)) {
         BoxWithConstraints(contentAlignment = Alignment.Center) {
             if (bitmap != null) Image(bitmap.asImageBitmap(), description,
                 modifier = Modifier.fillMaxSize().then(imageModifier), contentScale = contentScale)
             else {
-                val compact = maxWidth < 96.dp || maxHeight < 120.dp || LocalDensity.current.fontScale >= 1.5f
-                val showCompactMessage = maxHeight >= 96.dp
+                val compact = maxWidth < 120.dp || maxHeight < 130.dp || LocalDensity.current.fontScale >= 1.5f
                 val label = listOfNotNull(description, message.takeIf(String::isNotBlank)).joinToString(" · ")
-                if (loading) CircularProgressIndicator(Modifier.size(24.dp).semantics { contentDescription = label })
-                else if (compact) {
-                    Column(Modifier.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (retry != null) IconButton(feedbackAttempt(retry), Modifier.then(retryModifier)
-                            .semantics { contentDescription = "$label，重试封面" }) { ReferenceIcon(ReferenceSymbol.UPDATE) }
-                        else Box(Modifier.semantics { contentDescription = label }) { ReferenceIcon(ReferenceSymbol.BOOK) }
-                        if (showCompactMessage) Text(message, style = MaterialTheme.typography.labelSmall,
-                            textAlign = TextAlign.Center, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                if (loading) {
+                    val gradient = Brush.verticalGradient(listOf(placeholder, placeholder.copy(alpha = .65f)))
+                    Box(Modifier.fillMaxSize().background(gradient).semantics { contentDescription = label },
+                        contentAlignment = Alignment.Center) {
+                        CompositionLocalProvider(LocalContentColor provides ReadingSurfaceStyle.muted.copy(alpha = .18f)) {
+                            ReferenceIcon(ReferenceSymbol.BOOK, Modifier.size(20.dp))
+                        }
+                    }
+                } else if (compact && retry != null) {
+                    Surface(onClick = feedbackAttempt(retry), shape = CircleShape,
+                        modifier = retryModifier.size(34.dp).semantics {
+                            contentDescription = "$label，重试封面"
+                            role = Role.Button
+                        },
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = .85f),
+                        contentColor = ReadingSurfaceStyle.muted) {
+                        Box(contentAlignment = Alignment.Center) { ReferenceIcon(ReferenceSymbol.UPDATE) }
+                    }
+                } else if (compact) {
+                    CompositionLocalProvider(LocalContentColor provides ReadingSurfaceStyle.muted.copy(alpha = .5f)) {
+                        ReferenceIcon(ReferenceSymbol.BOOK, Modifier.semantics { contentDescription = label })
                     }
                 } else Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {

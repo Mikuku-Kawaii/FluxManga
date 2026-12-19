@@ -61,12 +61,12 @@ internal fun ReaderOptionControls(options: ReaderOptions, change: (ReaderOptions
 @Composable
 internal fun ReaderOptionsSettings(world: PrototypeWorld) {
     val (options, change) = rememberReaderOptions(world)
-    SettingsPanel { SettingsDisclosure("阅读操作", "音量键、缩放、连读与双页 · 即时保存") {
+    SettingsGroup("阅读操作 · 即时保存") { SettingsPanelContent {
         @Composable fun Option(title: String, detail: String, checked: Boolean, update: (Boolean) -> Unit) {
             SettingsSwitchRow(title, detail, checked, update)
         }
         Option("音量键翻页", "隐藏阅读工具后生效", options.volume) { change(options.copy(volume = it)) }
-        Option("反向音量键", if (options.volume) "开启后用音量加向后阅读" else "开启音量键翻页后生效", options.invertVolume) { change(options.copy(invertVolume = it)) }
+        if (options.volume) Option("反向音量键", "开启后用音量加向后阅读", options.invertVolume) { change(options.copy(invertVolume = it)) }
         Option("双击缩放", "双击切换 1× / 2×", options.doubleTap) { change(options.copy(doubleTap = it)) }
         Option("跨章节连读", "离线缺章时停止，不跨本地书目", options.continuous) { change(options.copy(continuous = it)) }
         Option("仅 Wi-Fi 整章预加载", "关闭时保持整章缓存；开启后移动网络仅预读前后 2 页", options.wifiChapter) { change(options.copy(wifiChapter = it)) }

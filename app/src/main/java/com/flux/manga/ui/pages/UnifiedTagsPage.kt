@@ -1,27 +1,26 @@
 package com.flux.manga.ui.pages
 
 import android.app.Application
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.*
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
 import com.flux.manga.core.*
 import com.flux.manga.data.*
 import com.flux.manga.session.WorldSession
@@ -103,11 +102,74 @@ internal class UnifiedTagsModel(app: Application, private val session: WorldSess
     }
 }
 
+@Composable
+internal fun TagSourceFeedback(states: Map<String, SourceTagsState>, onOpenStatus: () -> Unit) {
+    states.forEach { (source, result) -> key(source) {
+        val error = result.error ?: result.appendError
+        val message = error ?: result.notice
+        ToastEffect(message?.let { "${discoverySourceName(source)}：$it" },
+            if (error != null) NoticeTone.ERROR else NoticeTone.INFO, busy = result.busy,
+            actionLabel = "查看来源", onAction = onOpenStatus)
+    } }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+internal fun TagTopicGrid(names: List<String>, open: (String) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = if (maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.5f) 1 else 2
+        FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = columns,
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            names.forEach { name ->
+                key(name) { Box(Modifier.weight(1f)) { TopicCard(name) { open(name) } } }
+            }
+            if (names.size % columns != 0) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TagListHeading(matching: Boolean, count: Int, onOpenStatus: () -> Unit) {
+    @Composable fun TitleAndCount() {
+        Text(if (matching) "匹配标签" else "全部标签", Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleLarge)
+        Surface(shape = CircleShape, color = ReadingSurfaceStyle.action) {
+            Text("$count", Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.labelSmall, color = ReadingSurfaceStyle.muted)
+        }
+    }
+    @Composable fun SourceStatus() {
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 26.dp) {
+            FilledTonalButton(onClick = onOpenStatus, modifier = Modifier.heightIn(min = 26.dp),
+                shape = CircleShape, elevation = null, contentPadding = PaddingValues(0.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(containerColor = ReadingSurfaceStyle.action,
+                    contentColor = ReadingSurfaceStyle.muted)) {
+                Text("来源状态", Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.35f) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                TitleAndCount()
+                SourceStatus()
+            }
+        } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            TitleAndCount()
+            Spacer(Modifier.weight(1f))
+            SourceStatus()
+        }
+    }
+}
+
+@Composable
 internal fun UnifiedTagsPage(session: WorldSession, configuration: DiscoveryState, bottomClearance: Dp, settings: () -> Unit,
-    open: (String, List<TagTarget>) -> Unit, reportScroll: (LazyListState) -> Unit, switchError: String?, retryConfiguration: () -> Unit) {
-    val app = LocalContext.current.applicationContext as Application
+    open: (String, List<TagTarget>) -> Unit, reportScroll: (LazyListState) -> Unit, switchError: String?, retryConfiguration: () -> Unit,
+    openRankings: (RankingPeriod) -> Unit = {}) {
     val komgaId = DiscoverySource.KOMGA.id(configuration)
     val model = preloadedPages(session).tags(komgaId)
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
@@ -115,15 +177,24 @@ internal fun UnifiedTagsPage(session: WorldSession, configuration: DiscoveryStat
         if (lifecycle == Lifecycle.State.RESUMED && configuration.status != DiscoveryStatus.LOADING) model.start()
     }
     val states by model.states.collectAsStateWithLifecycle()
-    states.forEach { (source, result) ->
-        (result.error ?: result.appendError)?.let { RequestFeedback("${discoverySourceName(source)}：$it", busy = result.busy) }
+    val sources = model.directories.keys.toList()
+    val names = remember(sources, states) {
+        sources.flatMap { states[it]?.tags.orEmpty() }.distinct()
     }
-    val names = model.directories.keys.flatMap { source -> states[source]?.let { it.tags }.orEmpty() }.distinct()
+    val busy = states.values.any { it.busy }
+    val pending = configuration.status == DiscoveryStatus.LOADING ||
+        sources.any { states[it]?.attempted != true }
+    val errors = states.values.mapNotNull { it.error ?: it.appendError }.distinct()
+    val refresh = {
+        model.directories.values.forEach { it.refresh() }
+        if (configuration.status == DiscoveryStatus.FAILED) retryConfiguration()
+    }
+    fun choose(name: String) = open(name, model.targets(name))
     var query by rememberSaveable { mutableStateOf("") }
     val scroll = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
     val submit = feedbackAttempt {
         if (configuration.status != DiscoveryStatus.LOADING) {
             keyboard?.hide(); focus.clearFocus()
@@ -132,92 +203,83 @@ internal fun UnifiedTagsPage(session: WorldSession, configuration: DiscoveryStat
         Unit
     }
     var showStatus by rememberSaveable { mutableStateOf(false) }
+    ToastEffect(switchError, NoticeTone.ERROR)
+    if (configuration.status == DiscoveryStatus.FAILED) {
+        ToastEffect("部分图源配置读取失败", NoticeTone.ERROR, busy = configuration.refreshing,
+            actionLabel = "重试", onAction = retryConfiguration)
+    }
+    TagSourceFeedback(states) { showStatus = true }
     if (showStatus) ReferenceSheet(onDismissRequest = { showStatus = false }, title = { Text("标签来源") },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (configuration.status == DiscoveryStatus.FAILED) {
-                RequestFeedback("部分图源配置读取失败", color = MaterialTheme.colorScheme.error)
+                Text("部分图源配置读取失败", color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = feedbackAttempt(retryConfiguration)) { Text("重试读取配置") }
             }
+            if (sources.isEmpty()) Text("当前没有启用可用图源，请到图源管理打开开关")
             model.directories.forEach { (source, directory) ->
                 val state = states[source] ?: SourceTagsState()
                 Text(discoverySourceName(source), style = MaterialTheme.typography.titleMedium)
-                RequestFeedback(state.error ?: state.appendError ?: state.notice ?: when {
+                val error = state.error ?: state.appendError
+                Text(error ?: state.notice ?: when {
                     state.busy -> "正在读取标签…"
                     state.loaded -> "已读取 ${state.tags.size} 个标签"
                     else -> "尚未读取"
-                }, failure = state.error != null || state.appendError != null, busy = state.busy)
+                }, color = if (error != null) MaterialTheme.colorScheme.error else ReadingSurfaceStyle.muted)
                 if (state.busy) TextButton(directory::cancel) { Text("取消请求") }
-                else if (state.error != null || state.appendError != null) TextButton(onClick = feedbackAttempt({
+                else if (error != null || state.notice != null) TextButton(onClick = feedbackAttempt({
                     if (state.appendError == null) directory.refresh() else directory.more()
                 })) { Text("重试标签") }
             }
         } }, confirmButton = { TextButton({ showStatus = false }) { Text("关闭") } })
     SideEffect { reportScroll(scroll) }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-    val tagColumns = when {
-        androidx.compose.ui.platform.LocalDensity.current.fontScale >= 2f -> 1
-        androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f -> 2
-        maxWidth < 360.dp -> 3
-        else -> 4
-    }
-    ReferenceRefreshColumn(refreshing = states.values.any { it.busy }, refresh = { model.directories.values.forEach { it.refresh() }; if (configuration.status == DiscoveryStatus.FAILED) retryConfiguration() }, refreshEnabled = configuration.status != DiscoveryStatus.LOADING, modifier = Modifier.fillMaxSize().testTag("list-TAGS"), state = scroll,
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = bottomClearance), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    ReferenceRefreshColumn(refreshing = busy, refresh = refresh, refreshEnabled = configuration.status != DiscoveryStatus.LOADING,
+        modifier = Modifier.fillMaxSize().testTag("list-TAGS"), state = scroll,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomClearance),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item("heading") {
-          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            DiscoveryHeading("tags-more", settings, "标签")
-            switchError?.let { RequestFeedback(it, color = MaterialTheme.colorScheme.error) }
-            ReferenceSearchField(query, { query = it.take(200) }, "查找标签",
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { submit() }),
-                modifier = Modifier.fillMaxWidth().testTag("source-tag-query"))
-          }
-        }
-        if (configuration.status == DiscoveryStatus.FAILED || states.values.any { it.busy || it.error != null || it.appendError != null || it.notice != null } || names.isEmpty()) item("status") {
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text(when {
-                    model.directories.isEmpty() -> "当前没有启用可用图源，请到图源管理打开开关"
-                    configuration.status == DiscoveryStatus.LOADING || states.values.any { it.busy } -> "正在读取标签…"
-                    configuration.status == DiscoveryStatus.FAILED || states.values.any { it.error != null || it.appendError != null || it.notice != null } -> "部分标签来源需要查看"
-                    names.isEmpty() -> "暂无匹配标签"
-                    else -> "分类与标签"
-                }, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton({ showStatus = true }) { Text("查看来源") }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                DiscoveryHeading("tags-more", settings, "标签")
+                ReferenceSearchField(query, { query = it.take(200) }, "查找标签",
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { submit() }),
+                    modifier = Modifier.fillMaxWidth().testTag("source-tag-query"))
             }
         }
-        if (names.isEmpty() && (configuration.status == DiscoveryStatus.LOADING || states.values.any { it.busy }))
-            item("layout") { ReadTagPlaceholder(tagColumns) }
-        if (names.isEmpty() && states.values.none { it.busy } && states.values.any { it.error != null })
-            item("read-failure") { ReadFailure(states.values.mapNotNull { it.error }.distinct().joinToString("\n")) {
-                model.directories.values.forEach { it.refresh() }
-            } }
-        if (query.isBlank() && names.isNotEmpty()) item("topics") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("按题材探索", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
-            DiscoveryPreviewGrid(featuredTags(names).take(4), { it }, maxColumns = 2) { name -> TopicCard(name) { open(name, model.targets(name)) } }
-        } }
+        if (query.isBlank()) item("rankings") {
+            Box(Modifier.padding(top = 6.dp)) { TagRankingSection(openRankings) }
+        }
+        if (query.isBlank() && names.isNotEmpty()) item("topics") {
+            Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("按题材探索", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+                TagTopicGrid(featuredTags(names).take(4), ::choose)
+            }
+        }
         item("all-heading") {
-            FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, verticalArrangement = Arrangement.Center) {
-                Text(if (states.values.any { it.query.isNotBlank() }) "匹配标签" else "全部标签", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).semantics { heading() })
-                Text("已显示 ${names.size} 个", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(Modifier.padding(top = 6.dp)) {
+                TagListHeading(states.values.any { it.query.isNotBlank() }, names.size) { showStatus = true }
             }
         }
-        items(names.chunked(tagColumns), key = { "tags:${it.first()}" }) { row ->
-            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { name -> TextButton(onClick = { open(name, model.targets(name)) }, modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.textButtonColors(containerColor = ReadingSurfaceStyle.card,
-                        contentColor = MaterialTheme.colorScheme.onSurface)) { Text(name) } }
-                if (row.size < tagColumns) repeat(tagColumns - row.size) { Spacer(Modifier.weight(1f)) }
+        when {
+            names.isNotEmpty() -> tagPillItems(names, ::choose)
+            busy || pending -> item("layout") { ReadTagPlaceholder() }
+            errors.isNotEmpty() -> item("read-failure") { ReadFailure(errors.joinToString("\n"), refresh) }
+            else -> item("empty") {
+                ReferenceEmptyState(when {
+                    sources.isEmpty() -> "当前没有启用可用图源，请到图源管理打开开关"
+                    states.values.any { it.notice != null } -> "标签暂未载入，可查看来源并重试"
+                    else -> "暂无匹配标签"
+                })
             }
         }
         item("more") {
             states.forEach { (source, result) -> key(model, source, result.query) {
                 AutomaticPagination(scroll, "more", result.next, result.loaded && !result.busy &&
                     result.error == null && result.appendError == null && result.notice == null &&
-                    result.next is SourceContinuation.Next) { model.directories.getValue(source).more() }
+                    result.next is SourceContinuation.Next) { model.directories[source]?.more() }
             } }
-            if (states.values.any { it.busy }) RequestLoading() else Spacer(Modifier.height(8.dp))
+            Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+                if (busy && names.isNotEmpty()) RequestLoading()
+            }
         }
-    }
     }
 }

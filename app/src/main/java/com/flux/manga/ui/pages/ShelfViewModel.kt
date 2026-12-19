@@ -219,22 +219,28 @@ internal class ShelfViewModel(app: Application, val session: WorldSession,
         }
     }
     fun cancelBatch() { batchWork?.cancel() }
+    fun clearBatchMessage() { mutable.value = state.value.copy(batchMessage = null) }
+    fun clearInformationMessage() { mutable.value = state.value.copy(informationMessage = null) }
+
     private val informationWork = mutableMapOf<String, Job>()
     private var informationRefresh: Job? = null
+    private var informationPaused = false
     private var visibleBooks: Set<String> = emptySet()
     fun visibleBooks(keys: Set<String>) { visibleBooks = keys }
     fun retryInformation() = refreshInformation(state.value.books.filter { it.stableKey in state.value.informationFailed })
     fun pauseInformation() {
+        informationPaused = true
         informationRefresh?.cancel()
         informationWork.values.toList().forEach { it.cancel() }
     }
     private fun refreshInformation(rows: List<ShelfBook>) {
         if (!active() || state.value.informationBusy) return
+        informationPaused = false
         val selected = rows.filter { it.online && it.available }.sortedWith(
             compareByDescending<ShelfBook> { it.stableKey in visibleBooks }
                 .thenByDescending { it.readAt ?: 0L }.thenBy { it.information?.isFinished == true })
         if (selected.isEmpty()) return
-        mutable.value = state.value.copy(informationBusy = true, informationMessage = "正在更新 ${selected.size} 部作品资料…", informationFailed = emptySet())
+        mutable.value = state.value.copy(informationBusy = true, informationMessage = null, informationFailed = emptySet())
         informationRefresh = viewModelScope.launch {
             val remaining = selected.mapTo(mutableSetOf()) { it.stableKey }
             val failed = mutableSetOf<String>()
@@ -264,14 +270,17 @@ internal class ShelfViewModel(app: Application, val session: WorldSession,
                         return copy(title = value.title.takeIf(String::isNotBlank) ?: title, remote = remote?.copy(information = value))
                     }
                     onlineRows = onlineRows.map { it.enriched() }
-                    mutable.value = state.value.copy(books = state.value.books.map { it.enriched() },
-                        informationMessage = "已更新 $succeeded 部 · 失败 ${failed.size} 部 · 待处理 ${remaining.size} 部")
+                    mutable.value = state.value.copy(books = state.value.books.map { it.enriched() })
                 }
             } finally {
-                if (active()) mutable.value = state.value.copy(informationBusy = false,
-                    informationFailed = failed + remaining,
-                    informationMessage = "资料更新成功 $succeeded 部 · 失败 ${failed.size} 部" +
-                        if (remaining.isNotEmpty()) " · 未完成 ${remaining.size} 部" else "")
+                if (active() && !informationPaused) {
+                    mutable.value = state.value.copy(informationBusy = false,
+                        informationFailed = failed + remaining,
+                        informationMessage = "资料更新成功 $succeeded 部 · 失败 ${failed.size} 部" +
+                            if (remaining.isNotEmpty()) " · 未完成 ${remaining.size} 部" else "")
+                } else if (active()) {
+                    mutable.value = state.value.copy(informationBusy = false, informationFailed = (failed + remaining).toSet())
+                }
             }
         }
     }

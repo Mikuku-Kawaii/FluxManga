@@ -74,13 +74,11 @@ internal fun AppUpdatePage(model: AppUpdateModel, back: () -> Unit, install: () 
         verticalArrangement = SettingsSectionSpacing) {
         item { SettingsHeading("应用更新", "", back) }
         item { Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-          Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.Start,
-              verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.primary) {
-                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { ReferenceIcon(ReferenceSymbol.UPDATE, Modifier.size(24.dp)) }
+          SettingsSummary {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ReferenceIcon(ReferenceSymbol.UPDATE)
+                Text("当前版本 ${model.currentVersion}", style = MaterialTheme.typography.bodyMedium, color = ReadingSurfaceStyle.muted)
             }
-            Text("当前版本 ${model.currentVersion}", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(when(state.phase) {
                 UpdatePhase.UNCONFIGURED -> "暂不支持在线更新"
                 UpdatePhase.IDLE -> "等待检查"
@@ -108,9 +106,7 @@ internal fun AppUpdatePage(model: AppUpdateModel, back: () -> Unit, install: () 
                 Text("${a.name} (${a.version})")
                 Text("下载大小 ${sizeLabel(state.patch?.payload?.size ?: a.size)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (state.phase == UpdatePhase.APPLYING) {
-                    val fraction = transferFraction(state.assembledBytes, a.size)
-                    Text(if (fraction != null) "正在合成更新包 · ${(fraction * 100).toInt()}%" else "正在合成更新包…",
-                        style = MaterialTheme.typography.bodySmall)
+                    TransferProgress(state.assembledBytes, a.size, true, "正在合成更新包")
                 } else if (state.bytes > 0 || state.phase == UpdatePhase.DOWNLOADING) {
                     TransferProgress(state.bytes, state.transferSize, state.phase == UpdatePhase.DOWNLOADING,
                         "已接收 ${sizeLabel(state.bytes)} / ${sizeLabel(state.transferSize)}")

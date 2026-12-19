@@ -2,7 +2,6 @@ package com.flux.manga.ui.pages
 
 import android.app.Application
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -12,9 +11,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.*
@@ -23,8 +22,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.flux.manga.R
 import com.flux.manga.data.*
 import com.flux.manga.session.WorldSession
+import com.flux.manga.ui.LucideIcon
 import com.flux.manga.ui.navigation.PrototypeWorld
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,7 +36,7 @@ import kotlinx.coroutines.sync.withLock
 internal data class PicaUiState(val ready: Boolean = false, val busy: Boolean = false, val account: PicaAccount? = null, val autoLogin: Boolean = false,
     val source: String? = null, val query: String = "", val page: Int = 0, val next: Int? = null,
     val books: List<PicaBook> = emptyList(), val categories: List<String> = emptyList(), val history: List<String> = emptyList(),
-    val book: PicaBook? = null, val chapters: List<PicaChapter> = emptyList(), val favorite: Boolean = false,
+    val book: PicaBook? = null, val chapters: List<PicaChapter> = emptyList(), val favorite: Boolean = false, val savingFavorite: Boolean = false,
     val progress: OnlineReadingProgress? = null, val message: String? = null, val error: Boolean = false, val detailError: String? = null) {
     val resume: String? get() = progress?.chapterId
 }
@@ -60,15 +61,20 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
         if (!foreground()) throw CancellationException()
         client ?: PicaClient(session, account, viewModelScope, recovery).also { client = it }
     }
-    private fun work(again: () -> Unit, preserve: Boolean = false, readingDetail: Boolean = false, action: suspend () -> Unit) {
+    private fun work(again: () -> Unit, preserve: Boolean = false, readingDetail: Boolean = false,
+        savingFavorite: Boolean = false, action: suspend () -> Unit) {
         if (!foreground() || state.value.busy) return
         if (!preserve) retry = again
-        state.update { it.copy(busy = true, message = if (preserve) it.message else null, error = preserve && it.error, detailError = if (readingDetail) null else it.detailError) }
+        state.update {
+            it.copy(busy = true, savingFavorite = savingFavorite,
+                message = if (preserve) it.message else null, error = preserve && it.error,
+                detailError = if (preserve) it.detailError else null)
+        }
         job = viewModelScope.launch {
             try { action(); ensureActive() }
             catch (_: CancellationException) { retry = again; if (active()) state.update { it.copy(message = "操作已停止，可重试", error = true, detailError = if (readingDetail) "操作已停止，可重试" else it.detailError) } }
             catch (error: Exception) { retry = again; if (active()) state.update { it.copy(message = picaFailure(error), error = true, detailError = if (readingDetail) picaFailure(error) else it.detailError) } }
-            finally { if (active()) state.update { it.copy(busy = false) } }
+            finally { if (active()) state.update { it.copy(busy = false, savingFavorite = false) } }
         }
     }
     fun refresh(): Unit = work(::refresh, preserve = state.value.ready) {
@@ -152,7 +158,7 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
     }
     fun favorite() {
         val book = state.value.book ?: return; val value = !state.value.favorite
-        work(::favorite) { store.remember(requireNotNull(state.value.source), book, value)
+        work(::favorite, savingFavorite = true) { store.remember(requireNotNull(state.value.source), book, value)
             state.update { it.copy(favorite = value, message = "本机收藏已更新，未修改网站收藏") } }
     }
     fun importWebToken(token: String, connected: () -> Unit): Unit = work({
@@ -228,9 +234,8 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
     return model
 }
 @Composable private fun PicaFeedback(model: PicaModel, state: PicaUiState) {
-    if (state.busy) { RequestLoading(); TextButton(model::stop) { Text("取消请求") } }
-    state.message?.let { RequestFeedback(it, color = if (state.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, failure = state.error, busy = state.busy) }
-    if (state.error && !state.busy) TextButton(feedbackAttempt(model::retry)) { Text("重试") }
+    ToastEffect(state.message, if (state.error) NoticeTone.ERROR else NoticeTone.INFO, busy = state.busy,
+        actionLabel = if (state.error) "重试" else null, onAction = model::retry)
 }
 @Composable internal fun PicaSettingsPage(session: WorldSession, back: () -> Unit, browse: (String, String) -> Unit) {
     val model = picaModel(session); val state by model.state.collectAsStateWithLifecycle()
@@ -240,30 +245,35 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
     val navigation = rememberSourceSettingsNavigation(back)
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(lifecycle) { if (!lifecycle.isAtLeast(Lifecycle.State.STARTED)) { webLogin = false; autoLogin = false } }
+    PicaFeedback(model, state)
+    if (navigation.section == SourceSettingsSection.ACCOUNT && state.account != null) {
+        ToastEffect(recovery.notice, NoticeTone.ERROR, busy = recovery.busy)
+    }
     LazyColumn(Modifier.fillMaxSize().imePadding(), state = navigation.scroll, contentPadding = SettingsPagePadding, verticalArrangement = SettingsSectionSpacing) {
-        item { SettingsHeading(navigation.title("PicACG"), "", navigation::back) }
-        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, com.flux.manga.data.SourceKind.PICA) }
+        item {
+            SettingsHeading(navigation.title("PicACG"), "", navigation::back, actions = {
+                if (state.busy) SettingsTextButton(model::stop) { Text("取消请求") }
+            })
+        }
         sourceSettingsOverview(navigation,
             account = if (!state.ready) "账号状态待读取" else state.account?.let { "已保存会话 · ${it.name}" } ?: "未登录",
             imports = { browse("favorites", "") }, importSummary = "全部收藏或逐页选择导入",
             importEnabled = state.ready && !state.busy && state.account != null)
-        item { PicaFeedback(model, state) }
+        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, com.flux.manga.data.SourceKind.PICA) }
         if (navigation.section == SourceSettingsSection.ACCOUNT) item { SettingsPanel {
             AccountSummary(when {
                 !state.ready -> if (state.busy) "正在读取账号…" else "账号状态待核对"
                 state.account != null -> "已保存登录会话"
                 else -> "未登录 · 请先连接账号"
             }, "云收藏", state.account?.name.orEmpty())
-            SettingsButton({ webLogin = true }, enabled = state.ready && !state.busy,
-                modifier = Modifier.fillMaxWidth()) { Text("网页登录 / 注册") }
+            AccountWebButton(state.ready && !state.busy) { webLogin = true }
             if (state.account != null) {
                 Text(if (recovery.busy) "正在恢复登录…" else if (state.autoLogin) "自动登录已开启" else "自动登录未设置",
                     style = MaterialTheme.typography.bodySmall)
-                recovery.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 SettingsTextButton({ autoLogin = true }, enabled = !state.busy) { Text("设置自动登录") }
                 if (state.autoLogin) SettingsTextButton(model::disableAutoLogin, enabled = !state.busy) { Text("关闭自动登录") }
             }
-            if (state.account != null) SettingsTextButton(model::logout, enabled = !state.busy) { Text("退出账号 · 保留书库") }
+            if (state.account != null) SettingsTextButton(model::logout, enabled = !state.busy) { Text("退出登录 · 保留书库") }
         } }
         if (navigation.section == SourceSettingsSection.ACCOUNT) item("library-import") { SourceLibraryImportCard("全部云收藏或逐页选择导入；已有书目与阅读进度保留。",
             state.ready && state.account != null, state.busy, "import-pica-library", { browse("favorites", "") }) }
@@ -317,10 +327,25 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
         }, dismissButton = { SettingsTextButton(close, enabled = !busy) { Text("取消") } })
 }
 
+@Composable
+internal fun PrivateBrowseHeading(title: String, heading: String?, settingsTag: String, back: () -> Unit,
+    busy: Boolean, cancel: () -> Unit) {
+    @Composable fun Cancel() {
+        if (busy) IconButton(onClick = cancel, modifier = Modifier.semantics { contentDescription = "取消请求" }) {
+            LucideIcon(R.drawable.lucide_x, Modifier.size(18.dp))
+        }
+    }
+    if (heading == null) SettingsHeading(title, "", back, actions = { Cancel() })
+    else ReferencePageHeader(heading) {
+        Cancel()
+        ReferenceMoreButton("设置", settingsTag, back)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun PicaBrowsePage(session: WorldSession, back: () -> Unit, settings: () -> Unit, open: (String, String) -> Unit,
     list: (String, String, String?) -> Unit, kind: String = "search", initial: String = "", source: String? = null,
-    heading: String? = null, bottom: Dp = 22.dp, visits: (() -> Unit)? = null, library: (() -> Unit)? = null) {
+    heading: String? = null, bottom: Dp = 24.dp, visits: (() -> Unit)? = null, library: (() -> Unit)? = null) {
     val model = picaModel(session, source); val state by model.state.collectAsStateWithLifecycle()
     var initialized by remember(model, state.account, state.source) { mutableStateOf(false) }
     LaunchedEffect(state.ready, state.busy, state.account, state.source) {
@@ -349,11 +374,16 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
             } })
         return
     }
-    BookResultsLayout(enabled = kind != "favorites") { columns ->
-        LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = bottom), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { if (heading != null) DiscoveryHeading("pica-root-settings", back, heading) else SettingsHeading(label, "", back) }
+    PicaFeedback(model, state)
+    BookResultsLayout { columns ->
+        ReferenceRefreshColumn(refreshing = state.busy, refresh = {
+            model.browse(kind, if (kind == "search") state.query else initial, state.page.coerceAtLeast(1))
+        }, refreshEnabled = state.ready && state.account != null && (kind != "search" || state.query.isNotBlank()),
+            modifier = Modifier.fillMaxSize().readingPageAmbientBackdrop().imePadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottom),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { PrivateBrowseHeading(label, heading, "pica-root-settings", back, state.busy, model::stop) }
             item { TextButton(settings) { Text(if (state.account == null) "登录 PicACG" else "图源管理与账号") } }
-            item { PicaFeedback(model, state) }
             if (kind == "search") item {
                 ReferenceSubmitSearchField(state.query, model::query, "作品、作者或标签关键词", { model.browse("search", state.query) },
                     inputEnabled = !state.busy, submitEnabled = state.ready && state.account != null && state.query.isNotBlank())
@@ -368,7 +398,7 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
                 visits?.let { TextButton(it) { Text("最近浏览") } }
             } }
             if (kind == "rank") item { FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { listOf("H24" to "24 小时", "D7" to "7 天", "D30" to "30 天").forEach { (value, text) ->
-                FilterChip(initial == value, { list("rank", value, state.source) }, label = { Text(text) })
+                SettingsFilterChip(initial == value, { list("rank", value, state.source) }, label = { Text(text) })
             } } }
             if (kind != "search") item {
                 TextButton({ model.browse(kind, initial, state.page.coerceAtLeast(1)) }, enabled = state.ready && state.account != null && !state.busy) { Text("刷新当前列表") }
@@ -395,39 +425,70 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
     read: (String) -> Unit, list: (String, String) -> Unit, download: () -> Unit = {}, searchAuthor: ((String) -> Unit)? = null) {
     val model = picaModel(session, source); val state by model.state.collectAsStateWithLifecycle()
     LaunchedEffect(state.ready, state.account) { if (state.ready && state.book == null) model.detail(id, useRecent = true) }
-    var requestedChapters by remember(state.account?.uid) { mutableStateOf(false) }
-    LaunchedEffect(state.book, state.busy) {
-        if (state.book != null && !state.busy && !requestedChapters && state.chapters.isEmpty()) { requestedChapters = true; model.chapters(id, useRecent = true) }
+    var requestedChapters by remember(model, id, state.account?.connectionId) { mutableStateOf(false) }
+    var refreshChapters by remember(model, id, state.account?.connectionId) { mutableStateOf(false) }
+    val refreshDetail: () -> Unit = {
+        refreshChapters = true
+        model.detail(id)
     }
-    ReferenceRefreshColumn(modifier = Modifier.fillMaxSize(), refreshing = state.busy, refresh = { model.detail(id) },
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { DetailHeading(back, sourceName = discoverySourceName(source)) }
-        if (!readContentLayout(state.book != null, state.busy, state.detailError ?: state.message.takeIf { state.error && state.book == null }, { model.detail(id) }, detail = true, cancel = model::stop)) {
+    // The model serializes its requests. Start the directory read once the detail request finishes.
+    LaunchedEffect(state.book, state.busy, refreshChapters) {
+        if (state.book == null || state.busy || model.state.value.busy) return@LaunchedEffect
+        val force = refreshChapters
+        refreshChapters = false
+        if ((force && state.detailError == null) || (!requestedChapters && state.chapters.isEmpty())) {
+            requestedChapters = true
+            model.chapters(id, useRecent = !force)
+        }
+    }
+    val refreshing = state.busy && !state.savingFavorite
+    ReadRefreshErrorToast(state.book != null, refreshing, state.detailError, refreshDetail)
+    if (state.book != null && state.detailError == null) PicaFeedback(model, state)
+    ReferenceRefreshColumn(modifier = Modifier.fillMaxSize().readingPageAmbientBackdrop(), refreshing = refreshing,
+        refresh = refreshDetail, refreshEnabled = !state.savingFavorite,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            DetailHeading(back, actions = {
+                if (refreshing && state.book != null) TextButton(model::stop) { Text("取消请求") }
+            })
+        }
+        if (!readContentLayout(state.book != null, state.busy, state.detailError ?: state.message.takeIf { state.error && state.book == null }, refreshDetail, detail = true, cancel = model::stop)) {
             item("offline-entry") { TextButton(download) { Text("加密下载与离线章节") } }
             return@ReferenceRefreshColumn
         }
-        item { PicaFeedback(model, state) }
-        state.book?.let { book -> item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            DetailHero(book.title, { PrivateSourceCover(session, source, book.id, book.title, coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(it, book) } }, tags = {
-                WorkTags(book.categories.map { it to "category:$it" } + book.tags.map { it to "search:$it" }) { value, _ ->
-                    list(value.substringBefore(':'), value.substringAfter(':'))
-                }
-            }) {
-                DetailAuthors(listOf(book.author, book.artist).map { it to it }, searchAuthor)
-                DetailInfoText(if (book.finished) "已完结" else "连载中", style = MaterialTheme.typography.bodySmall)
-                if (book.updatedAt.isNotBlank()) DetailInfoText(updateDate(book.updatedAt, "更新"), style = MaterialTheme.typography.bodySmall)
+        state.book?.let { book ->
+            val entries = state.chapters.map {
+                DetailCatalogEntry(it.order.toString(), chapterTitle(it.title, it.order), ordinal = it.order)
             }
-            val target = state.resume ?: state.chapters.firstOrNull()?.order?.toString()
-            DetailActions(state.favorite, state.busy, toggleFavorite = model::favorite, download = download,
-                read = { target?.let(read) }, canRead = target != null, hasProgress = state.resume != null,
-                description = book.description, descriptionIdentity = "$source:${book.id}",
-                readingPosition = readingPosition(state.progress, state.chapters.map { DetailCatalogEntry(it.order.toString(), chapterTitle(it.title, it.order)) },
-                    hasMoreChapters = (book.chapterCount ?: 0) > 1) { index -> state.chapters[index].order })
-        } } }
-        if (state.chapters.size != 1) {
-            item { TextButton({ model.chapters(id) }, enabled = state.book != null && !state.busy) { Text("刷新章节目录") } }
-            item { RecordedDetailCatalog(session, source, id, state.chapters.map { DetailCatalogEntry(it.order.toString(), chapterTitle(it.title, it.order)) }, state.resume, read,
-                busy = state.busy) }
+            item("hero") {
+                DetailHero(book.title, cover = {
+                    PrivateSourceCover(session, source, book.id, book.title,
+                        coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(it, book) }
+                }, sourceName = discoverySourceName(source), updateLine = listOfNotNull(
+                    if (book.finished) "已完结" else "连载中",
+                    book.updatedAt.takeIf(String::isNotBlank)?.let { updateDate(it, " 更新") }?.takeUnless { it == "日期未提供" }
+                ).joinToString(" · ")) {
+                    DetailAuthors(listOf(book.author, book.artist).map { it to it }, searchAuthor)
+                }
+            }
+            item("actions") {
+                val target = state.resume ?: entries.firstOrNull()?.id
+                DetailActions(state.favorite, state.savingFavorite, favoriteEnabled = !state.busy,
+                    toggleFavorite = model::favorite, download = download,
+                    read = { target?.let(read) }, canRead = target != null, hasProgress = state.resume != null,
+                    description = book.description, descriptionIdentity = "$source:${book.id}",
+                    readingPosition = readingPosition(state.progress, entries,
+                        hasMoreChapters = (book.chapterCount ?: 0) > 1) { index -> state.chapters[index].order },
+                    tags = {
+                        WorkTags(book.categories.map { it to "category:$it" } + book.tags.map { it to "search:$it" }) { value, _ ->
+                            list(value.substringBefore(':'), value.substringAfter(':'))
+                        }
+                    })
+            }
+            if (entries.size != 1 && (entries.isNotEmpty() || refreshing)) item("directory:$source:$id") {
+                RecordedDetailCatalog(session, source, id, entries, state.resume, read, busy = refreshing)
+            }
         }
     }
 }
@@ -439,10 +500,10 @@ internal class PicaModel(app: Application, private val session: WorldSession, pr
     var selected by rememberSaveable { mutableStateOf("jm") }
     Column(Modifier.fillMaxSize()) {
         FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected == "jm", { selected = "jm" }, label = { Text("JMComic") })
-            FilterChip(selected == "pica", { selected = "pica" }, label = { Text("PicACG") })
-            FilterChip(selected == "eh", { selected = "eh" }, label = { Text("E-Hentai") })
-            FilterChip(selected == "ex", { selected = "ex" }, label = { Text("ExHentai") })
+            SettingsFilterChip(selected == "jm", { selected = "jm" }, label = { Text("JMComic") })
+            SettingsFilterChip(selected == "pica", { selected = "pica" }, label = { Text("PicACG") })
+            SettingsFilterChip(selected == "eh", { selected = "eh" }, label = { Text("E-Hentai") })
+            SettingsFilterChip(selected == "ex", { selected = "ex" }, label = { Text("ExHentai") })
         }
         Box(Modifier.weight(1f)) {
             if (selected == "jm") JmBrowsePage(session, settings, jmSettings, open, bottom = bottom, heading = if (tags) "标签搜索" else "首页", visits = visits)

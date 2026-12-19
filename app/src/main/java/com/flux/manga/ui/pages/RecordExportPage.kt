@@ -149,8 +149,8 @@ internal fun RecordExportContent(model: RecordExportModel, session: WorldSession
     ReferenceRefreshColumn(refreshing = state.loading, refresh = { model.refresh() }, refreshEnabled = enabled && state.phase == RecordExportPhase.IDLE, modifier = Modifier.fillMaxSize().testTag("record-export"), contentPadding = SettingsPagePadding,
         verticalArrangement = SettingsSectionSpacing) {
         item { SettingsHeading("导出本地记录", if (model.world == PrototypeWorld.SFW) "仅表世界" else "仅里世界", leave) }
-        item { SettingsPanel {
-            Text("书目 · 书签与备注 · 阅读进度", style = MaterialTheme.typography.titleMedium)
+        item { SettingsSummary {
+            Text("书目 · 书签与备注 · 阅读进度", style = MaterialTheme.typography.titleLarge)
             Text("导出为明文 JSON，包含书名和备注。请保存到可信位置。")
             SettingsDisclosure("导出范围", "仅当前空间的已保存记录") {
                 Text("导出当前空间已保存的书目、书签、备注和阅读进度。")

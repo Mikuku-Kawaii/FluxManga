@@ -2,18 +2,13 @@ package com.flux.manga.ui.pages
 
 import android.app.Application
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
@@ -36,7 +31,7 @@ import kotlinx.coroutines.sync.withLock
 
 internal data class EhUiState(val ready: Boolean = false, val busy: Boolean = false, val settings: EhSettings = EhSettings(),
     val source: String = EH_SOURCE, val query: String = "", val folder: String = "all", val folders: List<EhFolder> = emptyList(),
-    val batch: EhBatch? = null, val history: List<String> = emptyList(), val book: EhBook? = null, val favorite: Boolean = false,
+    val batch: EhBatch? = null, val history: List<String> = emptyList(), val book: EhBook? = null, val favorite: Boolean = false, val savingFavorite: Boolean = false,
     val progress: OnlineReadingProgress? = null, val message: String? = null, val error: Boolean = false, val detailError: String? = null, val ehOverlap: Int = 0) {
     val resume: Boolean get() = progress != null
 }
@@ -62,15 +57,20 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
         if (!foreground()) throw CancellationException()
         client ?: EhClient(session, if (source == EH_SOURCE) null else settings.account, viewModelScope, site).also { client = it }
     }
-    private fun work(again: () -> Unit, preserve: Boolean = false, readingDetail: Boolean = false, action: suspend () -> Unit) {
+    private fun work(again: () -> Unit, preserve: Boolean = false, readingDetail: Boolean = false,
+        savingFavorite: Boolean = false, action: suspend () -> Unit) {
         if (!foreground() || state.value.busy) return
         if (!preserve) retry = again
-        state.update { it.copy(busy = true, message = if (preserve) it.message else null, error = preserve && it.error, detailError = if (readingDetail) null else it.detailError) }
+        state.update {
+            it.copy(busy = true, savingFavorite = savingFavorite,
+                message = if (preserve) it.message else null, error = preserve && it.error,
+                detailError = if (preserve) it.detailError else null)
+        }
         job = viewModelScope.launch {
             try { action(); ensureActive() }
             catch (_: CancellationException) { retry = again; if (active()) state.update { it.copy(message = "请求已停止，可重试", error = true, detailError = if (readingDetail) "请求已停止，可重试" else it.detailError) } }
             catch (error: Exception) { retry = again; if (active()) state.update { it.copy(message = ehFailure(error, site), error = true, detailError = if (readingDetail) ehFailure(error, site) else it.detailError) } }
-            finally { if (active()) state.update { it.copy(busy = false) } }
+            finally { if (active()) state.update { it.copy(busy = false, savingFavorite = false) } }
         }
     }
     fun refresh(): Unit = work(::refresh, preserve = state.value.ready) {
@@ -137,7 +137,7 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
     }
     fun favorite() {
         val book = state.value.book ?: return; val next = !state.value.favorite
-        work(::favorite) { store.remember(state.value.source, book, next); state.update { it.copy(favorite = next, message = "本机收藏已更新，未修改网站收藏") } }
+        work(::favorite, savingFavorite = true) { store.remember(state.value.source, book, next); state.update { it.copy(favorite = next, message = "本机收藏已更新，未修改网站收藏") } }
     }
     fun login(uid: String, hash: String, igneous: String = "") = work({ state.update { it.copy(message = "请重新输入 Cookie 验证", error = false) } }) {
         EhClient(session, EhAccount(uid.trim(), hash.trim(), "", igneous.trim()), viewModelScope, site).use { api ->
@@ -225,9 +225,8 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
     }; return model
 }
 @Composable private fun EhFeedback(model: EhModel, state: EhUiState) {
-    if (state.busy) { RequestLoading(); TextButton(model::stop) { Text("取消请求") } }
-    state.message?.let { RequestFeedback(it, color = if (state.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, failure = state.error, busy = state.busy) }
-    if (state.error && !state.busy) TextButton(feedbackAttempt(model::retry)) { Text("重试") }
+    ToastEffect(state.message, if (state.error) NoticeTone.ERROR else NoticeTone.INFO, busy = state.busy,
+        actionLabel = if (state.error) "重试" else null, onAction = model::retry)
 }
 @Composable internal fun EhSettingsPage(session: WorldSession, back: () -> Unit, browse: (Boolean) -> Unit, site: GallerySite = GallerySite.EH, tags: () -> Unit = {}) {
     val model = ehModel(session, site = site); val state by model.state.collectAsStateWithLifecycle(); val context = LocalContext.current
@@ -242,15 +241,19 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
     val navigation = rememberSourceSettingsNavigation(back)
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(lifecycle) { if (!lifecycle.isAtLeast(Lifecycle.State.STARTED)) { uid = ""; hash = ""; igneous = ""; username = ""; password = "" } }
+    EhFeedback(model, state)
     LazyColumn(Modifier.fillMaxSize().imePadding(), state = navigation.scroll, contentPadding = SettingsPagePadding, verticalArrangement = SettingsSectionSpacing) {
-        item { SettingsHeading(navigation.title(site.label), "", navigation::back) }
-        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, if (site == GallerySite.EX) com.flux.manga.data.SourceKind.EX else com.flux.manga.data.SourceKind.EH) }
+        item {
+            SettingsHeading(navigation.title(site.label), "", navigation::back, actions = {
+                if (state.busy) SettingsTextButton(model::stop) { Text("取消请求") }
+            })
+        }
         sourceSettingsOverview(navigation,
             account = if (!state.ready) "账号状态待读取" else state.settings.account?.let { "已保存本站会话 · ${it.name}" }
                 ?: if (site == GallerySite.EX) "未登录 · 需要独立确认 EX 权限" else "未登录 · 可匿名浏览",
             imports = { browse(true) }, importSummary = "本站全部收藏或按分类导入", connectionSummary = "图片质量与站点权限",
             importEnabled = state.ready && !state.busy && state.settings.account != null)
-        item { EhFeedback(model, state) }
+        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, if (site == GallerySite.EX) com.flux.manga.data.SourceKind.EX else com.flux.manga.data.SourceKind.EH) }
         if (navigation.section == SourceSettingsSection.ACCOUNT) item { SettingsPanel {
             AccountSummary(when {
                 !state.ready -> if (state.busy) "正在读取账号…" else "账号状态待核对"
@@ -258,12 +261,10 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
                 site == GallerySite.EX -> "未登录 · 需确认 EX 访问权限"
                 else -> "未登录 · 可匿名浏览"
             }, "${site.label} 收藏分类与画廊", state.settings.account?.name.orEmpty())
-            SettingsButton({ webLogin = true }, enabled = state.ready && !state.busy, modifier = Modifier.fillMaxWidth()) {
-                Text("应用内网页登录 / 注册")
-            }
+            AccountWebButton(state.ready && !state.busy) { webLogin = true }
             Text("在论坛登录后打开 ${site.label} 本站，再连接账号与收藏。", style = MaterialTheme.typography.bodySmall)
             if (site == GallerySite.EX) SettingsTextButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(site.base))) }) { Text("登录后打开 EX 确认权限") }
-            SettingsDisclosure("连接网页会话 / 备用账号登录") {
+            SettingsDisclosure("其他登录方式", "账号密码或手动 Cookie") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SettingsFilterChip(passwordMode, { passwordMode = true; uid = ""; hash = "" }, enabled = !state.busy,
                         modifier = Modifier.weight(1f), label = { Text("账号密码", textAlign = androidx.compose.ui.text.style.TextAlign.Center) })
@@ -286,7 +287,7 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
                 SettingsButton(feedbackAttempt({ model.login(uid, hash, igneous); hash = ""; uid = ""; igneous = "" }), enabled = state.ready && !state.busy && uid.isNotBlank() && hash.isNotBlank() && (site == GallerySite.EH || igneous.isNotBlank())) { Text("验证本站权限并保存") }
             }
             if (state.settings.account != null) SettingsTextButton(feedbackAttempt(model::verifyAccess), enabled = !state.busy) { Text("重新确认本站访问权限") }
-            if (state.settings.account != null) SettingsTextButton(model::logout, enabled = !state.busy) { Text("退出账号 · 保留书库") }
+            if (state.settings.account != null) SettingsTextButton(model::logout, enabled = !state.busy) { Text("退出登录 · 保留书库") }
         } }
         if (navigation.section == SourceSettingsSection.ACCOUNT) item("library-import") { SourceLibraryImportCard("${site.label} 全部收藏或按分类导入；各站账号和书库独立。",
             state.ready && state.settings.account != null, state.busy,
@@ -325,7 +326,7 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun EhBrowsePage(session: WorldSession, back: () -> Unit, settings: () -> Unit, open: (String, String) -> Unit,
-    favorites: Boolean = false, initial: String = "", source: String? = null, heading: String? = null, bottom: Dp = 22.dp,
+    favorites: Boolean = false, initial: String = "", source: String? = null, heading: String? = null, bottom: Dp = 24.dp,
     favoritesPage: (() -> Unit)? = null, visits: (() -> Unit)? = null, site: GallerySite = GallerySite.EH, tags: (() -> Unit)? = null, library: (() -> Unit)? = null) {
     val model = ehModel(session, source, site); val state by model.state.collectAsStateWithLifecycle()
     val signedIn = state.settings.account != null
@@ -362,12 +363,22 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
             })
         return
     }
-    BookResultsLayout(enabled = !favorites) { columns ->
-        LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = bottom), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { if (heading == null) SettingsHeading(if (favorites) "${if (site == GallerySite.EX) "ExHentai" else "E-Hentai"} 书库导入" else "搜索画廊", "", back) else DiscoveryHeading("${site.prefix}-root-settings", back, heading) }
-            item { FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { TextButton(settings) { Text("图源管理与账号") }; favoritesPage?.let { TextButton(it) { Text("云收藏") } }; visits?.let { TextButton(it) { Text("最近浏览") } } } }
+    EhFeedback(model, state)
+    BookResultsLayout { columns ->
+        ReferenceRefreshColumn(refreshing = state.busy, refresh = { model.browse(favorites) },
+            refreshEnabled = state.ready && canBrowse,
+            modifier = Modifier.fillMaxSize().readingPageAmbientBackdrop().imePadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottom),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { PrivateBrowseHeading("搜索画廊", heading, "${site.prefix}-root-settings", back, state.busy, model::stop) }
+            item {
+                FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    TextButton(settings) { Text("图源管理与账号") }
+                    favoritesPage?.let { TextButton(it) { Text("云收藏") } }
+                    visits?.let { TextButton(it) { Text("最近浏览") } }
+                }
+            }
             tags?.let { item { TextButton(it) { Text("中文标签查找") } } }
-            item { EhFeedback(model, state) }
             if (state.ready && !canBrowse && site == GallerySite.EX) item { Text("请先在图源管理独立配置 ExHentai，并确认本站访问权限。") }
             item { ReferenceSubmitSearchField(state.query, model::query, "关键词 / namespace:tag", { model.browse(favorites) },
                 inputEnabled = !state.busy, submitEnabled = state.ready && canBrowse,
@@ -397,38 +408,61 @@ internal class EhModel(app: Application, private val session: WorldSession, priv
     val model = ehModel(session, source, site); val state by model.state.collectAsStateWithLifecycle()
     val translations = galleryTagsModel(session); val translated by translations.state.collectAsStateWithLifecycle()
     LaunchedEffect(state.ready, state.settings.account) { if (state.ready && state.book == null) model.detail(id, useRecent = true) }
-    ReferenceRefreshColumn(modifier = Modifier.fillMaxSize(), refreshing = state.busy, refresh = { model.detail(id) },
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { DetailHeading(back, sourceName = discoverySourceName(source)) }
+    if (state.book != null && translated.message != null && !state.error) {
+        ToastEffect("中文标签暂不可用，原标签仍可搜索。", NoticeTone.INFO)
+    }
+    val refreshing = state.busy && !state.savingFavorite
+    ReadRefreshErrorToast(state.book != null, refreshing, state.detailError, { model.detail(id) })
+    if (state.book != null && state.detailError == null) EhFeedback(model, state)
+    ReferenceRefreshColumn(modifier = Modifier.fillMaxSize().readingPageAmbientBackdrop(), refreshing = refreshing,
+        refresh = { model.detail(id) }, refreshEnabled = !state.savingFavorite,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            DetailHeading(back, actions = {
+                if (refreshing && state.book != null) TextButton(model::stop) { Text("取消请求") }
+            })
+        }
         if (!readContentLayout(state.book != null, state.busy, state.detailError ?: state.message.takeIf { state.error && state.book == null }, { model.detail(id) }, detail = true, cancel = model::stop)) {
             item("offline-entry") { TextButton(download) { Text("加密下载与离线章节") } }
             return@ReferenceRefreshColumn
         }
-        item { EhFeedback(model, state) }
-        state.book?.let { book -> item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            DetailHero(book.title, { PrivateSourceCover(session, source, book.id, book.title, coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(it, book) } }, tags = {
-                WorkTags(book.tags.map { text ->
-                    (if (translated.enabled) translated.dictionary?.label(text) ?: text else text) to text
-                }) { text, _ ->
-                    tag(text.substringBefore(':') + ":\"" + text.substringAfter(':').replace("\"", "") + "\"")
+        state.book?.let { book ->
+            item("hero") {
+                DetailHero(book.title, cover = {
+                    PrivateSourceCover(session, source, book.id, book.title,
+                        coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(it, book) }
+                }, sourceName = discoverySourceName(source), updateLine = "${book.category} · ${book.pages} 页") {
+                    val artists = book.tags.filter { it.startsWith("artist:") }
+                        .map { it.substringAfter(':').trim() }.filter(String::isNotBlank)
+                    DetailAuthors(artists.map { it to it }, searchAuthor)
+                    if (book.uploader.isNotBlank()) DetailInfoText("上传者：${book.uploader}")
+                    if (book.subtitle.isNotBlank()) DetailInfoText(book.subtitle, label = "副标题")
                 }
-            }) {
-                val artists = book.tags.filter { it.startsWith("artist:") }.map { it.substringAfter(':').trim() }.filter(String::isNotBlank)
-                DetailAuthors(artists.map { it to it }, searchAuthor)
-                DetailInfoText("${book.category} · ${book.pages} 页")
-                if (book.uploader.isNotBlank()) DetailInfoText("上传者：${book.uploader}", style = MaterialTheme.typography.bodySmall)
-                if (book.subtitle.isNotBlank()) DetailInfoText(book.subtitle, label = "副标题")
             }
-            DetailActions(state.favorite, state.busy, toggleFavorite = model::favorite, download = download,
-                read = read, canRead = true, hasProgress = state.resume,
-                readingPosition = readingPosition(state.progress, emptyList()), belowActions = {
-                    translated.message?.let { Text("中文标签暂不可用；原标签仍可搜索。", style = MaterialTheme.typography.bodySmall) }
-                })
-            tags?.let { TextButton(it) { Text("中文标签与词库管理") } }
-            interactions?.let { open -> FlowRow(itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                TextButton({ open(false) }) { Text("查看评论") }
-                TextButton({ open(true) }) { Text("管理网站收藏") }
-            } }
-        } } }
+            item("actions") {
+                DetailActions(state.favorite, state.savingFavorite, favoriteEnabled = !state.busy,
+                    toggleFavorite = model::favorite, download = download,
+                    read = read, canRead = true, hasProgress = state.resume,
+                    readingPosition = readingPosition(state.progress, emptyList()), tags = {
+                        WorkTags(book.tags.map { text ->
+                            (if (translated.enabled) translated.dictionary?.label(text) ?: text else text) to text
+                        }) { text, _ ->
+                            tag(text.substringBefore(':') + ":\"" + text.substringAfter(':').replace("\"", "") + "\"")
+                        }
+                    })
+            }
+            if (tags != null || interactions != null) item("links") {
+                HorizontalDivider(thickness = Dp.Hairline, color = ReadingSurfaceStyle.outline)
+                FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    tags?.let { TextButton(it) { Text("中文标签与词库管理") } }
+                    interactions?.let { open ->
+                        TextButton({ open(false) }) { Text("查看评论") }
+                        TextButton({ open(true) }) { Text("管理网站收藏") }
+                    }
+                }
+            }
+        }
     }
 }

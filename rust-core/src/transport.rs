@@ -184,6 +184,9 @@ fn pica_image_redirect(url: &Url) -> bool {
 fn gallery_protected_media(url: &Url, host: &str) -> bool {
     url.host_str() == Some(host) && (url.path() == "/fullimg.php" || (host == "exhentai.org" && url.path().starts_with("/t/")))
 }
+fn gallery_list_path(host: &str, path: &str) -> bool {
+    matches!(path, "/" | "/favorites.php" | "/popular") || (host == "e-hentai.org" && path == "/toplist.php")
+}
 fn gallery_favorite_popup(url: &Url) -> bool {
     let pairs: Vec<_> = url.query_pairs().collect();
     url.path() == "/gallerypopups.php" && pairs.len() == 3 &&
@@ -277,7 +280,7 @@ fn public_catalog_url(source: &str, url: &Url, image: bool) -> bool {
         "kuaikan-public-v1" => (host == "api.kkmh.com" && url.path() == "/v1/search/topic") ||
             (host == "www.kuaikanmanhua.com" && ["/tag/", "/web/topic/", "/webs/comic-next/"].iter().any(|p| url.path().starts_with(p))),
         "manhuagui-public-v1" => matches!(host, "www.manhuagui.com" | "tw.manhuagui.com" | "www.mhgui.com" | "tw.mhgui.com") &&
-            ["/list/", "/s/", "/comic/"].iter().any(|p| url.path().starts_with(p)),
+            ["/list/", "/s/", "/comic/", "/rank/"].iter().any(|p| url.path().starts_with(p)),
         _ => false,
     }
 }
@@ -435,7 +438,7 @@ impl SourceHttpSession {
         let host = url.host_str().unwrap_or_default();
         let gallery_host = self.state.base.host_str().ok_or(SourceError::InvalidRequest)?;
         let parts: Vec<_> = url.path().trim_matches('/').split('/').collect();
-        let metadata = (host == gallery_host && (matches!(url.path(), "/" | "/favorites.php") || gallery_favorite_popup(&url) ||
+        let metadata = (host == gallery_host && (gallery_list_path(host, url.path()) || gallery_favorite_popup(&url) ||
             matches!(parts.as_slice(), ["g", gid, token] if gid.parse::<u64>().is_ok() && token.len() == 10 && token.bytes().all(|b| b.is_ascii_hexdigit())) ||
             matches!(parts.as_slice(), ["s", token, page] if token.bytes().all(|b| b.is_ascii_hexdigit()) && page.split('-').count() == 2 && page.split('-').all(|s| s.parse::<u64>().is_ok())))) ||
             (host == "forums.e-hentai.org" && matches!(url.path(), "/" | "/index.php"));
@@ -1259,7 +1262,7 @@ impl State {
         let gallery_host = self.base.host_str().unwrap_or_default();
         let eh_image = gallery_source && eh_media(&url, gallery_host);
         let gallery_read = gallery_source && url.host_str() == Some(gallery_host) && body.is_none() && !eh_image &&
-            (matches!(url.path(), "/" | "/favorites.php") || url.path().starts_with("/g/") || url.path().starts_with("/s/"));
+            (gallery_list_path(gallery_host, url.path()) || url.path().starts_with("/g/") || url.path().starts_with("/s/"));
         let retries = if gallery_read {
             1
         } else if body.as_ref().is_some_and(|body| !body.retryable) {

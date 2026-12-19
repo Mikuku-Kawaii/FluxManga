@@ -56,6 +56,6 @@ internal object LiquidMomentumSpec {
     const val DriveMillis = 500
     const val Damping = .6f
     const val Stiffness = 380f
-    const val PodCornerFraction = .38f
+    const val PodCornerFraction = .50f
     const val ShockwaveWidthDp = 36f
 }

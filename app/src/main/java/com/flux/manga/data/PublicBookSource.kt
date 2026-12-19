@@ -6,7 +6,9 @@ import com.flux.manga.session.WorldSession
 
 /** Shared public book contract. Baozi's existing DTO/cache format stays compatible. */
 internal interface PublicBookSource {
-    suspend fun search(input: String, page: SourcePageRequest, tag: String? = null, updates: Boolean = false): SourceCardPage
+    suspend fun search(input: String, page: SourcePageRequest, tag: String? = null, updates: Boolean = false,
+        ranking: RankingPeriod? = null): SourceCardPage
+    suspend fun ranking(period: RankingPeriod, page: SourcePageRequest): SourceCardPage
     suspend fun recommendations(page: SourcePageRequest): SourceCardPage
     suspend fun detail(mangaId: String): BaoziBook
     suspend fun chapterPage(mangaId: String, page: SourcePageRequest): SourceChapterPage

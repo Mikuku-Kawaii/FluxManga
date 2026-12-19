@@ -109,7 +109,9 @@ internal class BaoziSource(private val context: SourceContext, private val accep
         if (!path.startsWith("/comic/")) throw SourceException.InvalidResponse()
         return id(path.removePrefix("/comic/"))
     }
-    override suspend fun search(input: String, page: SourcePageRequest, tag: String?, updates: Boolean): SourceCardPage = withContext(Dispatchers.IO) {
+    override suspend fun search(input: String, page: SourcePageRequest, tag: String?, updates: Boolean,
+        ranking: RankingPeriod?): SourceCardPage = withContext(Dispatchers.IO) {
+        if (ranking != null) throw SourceException.Unsupported(SourceOperation.SEARCH)
         val query = input.trim()
         if (query.length > 200) throw SourceException.InvalidRequest()
         val number = when (page) {
@@ -129,6 +131,10 @@ internal class BaoziSource(private val context: SourceContext, private val accep
         val cards = cards(elements)
         return@withContext SourceCardPage(cards, if (query.isEmpty() && cards.size >= 36)
             SourceContinuation.Next(SourcePageRequest.Page(number + 1u)) else SourceContinuation.End)
+    }
+    override suspend fun ranking(period: RankingPeriod, page: SourcePageRequest): SourceCardPage {
+        if (period != RankingPeriod.TOTAL) throw SourceException.Unsupported(SourceOperation.RECOMMENDATIONS)
+        return search("", page)
     }
     /** Official home recommendation sections are a snapshot, not a fabricated paged feed. */
     override suspend fun recommendations(page: SourcePageRequest): SourceCardPage = withContext(Dispatchers.IO) {

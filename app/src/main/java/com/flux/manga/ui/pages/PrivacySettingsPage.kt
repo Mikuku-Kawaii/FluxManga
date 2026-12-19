@@ -24,8 +24,8 @@ internal fun PrivacySettingsPage(privacy: PrivacyController, back: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize().testTag("privacy-settings"), contentPadding = SettingsPagePadding,
         verticalArrangement = SettingsSectionSpacing) {
         item { SettingsHeading("隐私入口", "", back) }
-        item { SettingsPanel {
-            Text("当前空间保护", style = MaterialTheme.typography.titleMedium)
+        item { SettingsSummary {
+            Text("当前空间保护", style = MaterialTheme.typography.titleLarge)
             Text(if (privacy.privateSpace) if (startup.returnToPublic) "里世界 · 自动返回表世界已开启" else "里世界 · 保留上次空间" else "当前位于表世界",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (privacy.privateSpace) SettingsButton(onClick = privacy::leavePrivateSpace,

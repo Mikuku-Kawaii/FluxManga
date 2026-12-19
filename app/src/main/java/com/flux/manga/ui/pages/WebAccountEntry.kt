@@ -21,7 +21,7 @@ internal fun WebAccountEntry(url: String, note: String, enabled: Boolean = true,
     val uri = remember(url) { Uri.parse(url.trim()) }
     val valid = uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ReferenceButton(onClick = { setupAutoLogin = false; opened = true }, enabled = enabled && valid, modifier = Modifier.fillMaxWidth()) { Text("应用内网页登录 / 注册") }
+        AccountWebButton(enabled && valid) { setupAutoLogin = false; opened = true }
         if (restoreBaozi != null) TextButton(onClick = { setupAutoLogin = true; opened = true }, enabled = enabled && valid) { Text("设置自动登录") }
         Text(if (valid) uri.host.orEmpty() else "请先填写有效的 HTTPS 服务地址",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -34,4 +34,3 @@ internal fun WebAccountEntry(url: String, note: String, enabled: Boolean = true,
             restoreBaozi = restoreBaozi, setupBaoziAutoLogin = setupAutoLogin)
     }
 }
-

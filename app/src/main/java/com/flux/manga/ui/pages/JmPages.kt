@@ -2,15 +2,11 @@ package com.flux.manga.ui.pages
 
 import android.app.Application
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -32,7 +28,7 @@ import kotlinx.coroutines.sync.withLock
 internal data class JmUiState(val ready: Boolean = false, val busy: Boolean = false, val settings: JmSettings = JmSettings(),
     val source: String = JM_SOURCE, val query: String = "", val page: Int = 0, val next: Int? = null,
     val folder: String = "0", val folders: List<JmFolder> = listOf(JmFolder("0", "全部收藏")),
-    val books: List<JmBook> = emptyList(), val detail: JmBook? = null, val favorite: Boolean = false,
+    val books: List<JmBook> = emptyList(), val detail: JmBook? = null, val favorite: Boolean = false, val savingFavorite: Boolean = false,
     val progress: OnlineReadingProgress? = null, val history: List<String> = emptyList(), val message: String? = null, val error: Boolean = false, val detailError: String? = null) {
     val resume: String? get() = progress?.chapterId
 }
@@ -58,15 +54,20 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
         if (source != JM_SOURCE && source != config.account?.source) throw java.io.IOException("请登录此作品所属的 JMComic 账号")
         client ?: JmClient(session, config, source, viewModelScope).also { client = it }
     }
-    private fun work(again: () -> Unit, preserveFeedback: Boolean = false, readingDetail: Boolean = false, action: suspend () -> Unit) {
+    private fun work(again: () -> Unit, preserveFeedback: Boolean = false, readingDetail: Boolean = false,
+        savingFavorite: Boolean = false, action: suspend () -> Unit) {
         if (!foreground() || state.value.busy) return
         if (!preserveFeedback) retry = again
-        state.update { it.copy(busy = true, message = if (preserveFeedback) it.message else null, error = preserveFeedback && it.error, detailError = if (readingDetail) null else it.detailError) }
+        state.update {
+            it.copy(busy = true, savingFavorite = savingFavorite,
+                message = if (preserveFeedback) it.message else null, error = preserveFeedback && it.error,
+                detailError = if (preserveFeedback) it.detailError else null)
+        }
         job = viewModelScope.launch {
             try { action(); ensureActive() }
             catch (_: CancellationException) { retry = again; if (active()) state.update { it.copy(message = "操作已停止，可重试", error = true, detailError = if (readingDetail) "操作已停止，可重试" else it.detailError) } }
             catch (error: Exception) { retry = again; if (active()) state.update { it.copy(message = jmFailure(error), error = true, detailError = if (readingDetail) jmFailure(error) else it.detailError) } }
-            finally { if (active()) state.update { it.copy(busy = false) } }
+            finally { if (active()) state.update { it.copy(busy = false, savingFavorite = false) } }
         }
     }
     fun refreshSettings(): Unit = work(::refreshSettings, preserveFeedback = state.value.ready) {
@@ -137,7 +138,7 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
     fun favorite() {
         val book = state.value.detail ?: return
         val value = !state.value.favorite
-        work(::favorite) { store.remember(state.value.source, book, value); state.update { it.copy(favorite = value, message = "本机收藏已更新；未改动网站收藏") } }
+        work(::favorite, savingFavorite = true) { store.remember(state.value.source, book, value); state.update { it.copy(favorite = value, message = "本机收藏已更新；未改动网站收藏") } }
     }
     fun login(username: String, password: String) = work({ state.update { it.copy(message = "请重新输入密码登录") } }) {
         require(username.isNotBlank() && password.isNotEmpty())
@@ -207,13 +208,12 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
     return model
 }
 @Composable private fun JmFeedback(model: JmModel, state: JmUiState) {
-    if (state.busy) { RequestLoading(); TextButton(model::stop) { Text("取消请求") } }
-    state.message?.let { RequestFeedback(it, color = if (state.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, failure = state.error, busy = state.busy) }
-    if (state.error && !state.busy) TextButton(feedbackAttempt(model::retry)) { Text("重试") }
+    ToastEffect(state.message, if (state.error) NoticeTone.ERROR else NoticeTone.INFO, busy = state.busy,
+        actionLabel = if (state.error) "重试" else null, onAction = model::retry)
 }
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun JmBrowsePage(session: WorldSession, back: () -> Unit, settings: () -> Unit,
-    open: (String, String) -> Unit, favorites: Boolean = false, initialQuery: String = "", bottom: androidx.compose.ui.unit.Dp = 22.dp,
+    open: (String, String) -> Unit, favorites: Boolean = false, initialQuery: String = "", bottom: androidx.compose.ui.unit.Dp = 24.dp,
     heading: String? = null, visits: (() -> Unit)? = null, source: String? = null, library: (() -> Unit)? = null) {
     val model = jmModel(session, source)
     val state by model.state.collectAsStateWithLifecycle()
@@ -239,12 +239,14 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
             } }, cover = { book -> PrivateSourceCover(session, state.source, book.manga, book.title) { model.cover(it, book.manga) } })
         return
     }
-    BookResultsLayout(enabled = !favorites) { columns ->
-        LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = bottom), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                if (heading != null) DiscoveryHeading("jm-root-settings", back, heading)
-                else SettingsHeading(if (favorites) "JMComic 书库导入" else "搜索漫画", "", back)
-            }
+    JmFeedback(model, state)
+    BookResultsLayout { columns ->
+        ReferenceRefreshColumn(refreshing = state.busy, refresh = { model.search(state.page.coerceAtLeast(1)) },
+            refreshEnabled = state.ready && state.query.isNotBlank(),
+            modifier = Modifier.fillMaxSize().readingPageAmbientBackdrop().imePadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottom),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { PrivateBrowseHeading("搜索漫画", heading, "jm-root-settings", back, state.busy, model::stop) }
             item { TextButton(settings) { Text("图源管理与账号") } }
             if (visits != null && heading == "首页") item { TextButton(visits) { Text("最近观看") } }
             if (!favorites) item {
@@ -259,7 +261,6 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
                 }
                 TextButton(model::clearHistory, enabled = !state.busy) { Text("清空当前账号搜索历史") }
             }
-            item { JmFeedback(model, state) }
             val coverSource = state.source
             bookGridItems(state.books, columns, { it.id }, warm = { model.cover(coverSource, it.id) }) { book ->
                 BookResultCard(book.title, grid = !favorites, metadata = book.author, cover = {
@@ -284,14 +285,18 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
     val navigation = rememberSourceSettingsNavigation(back)
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(lifecycle) { if (!lifecycle.isAtLeast(Lifecycle.State.STARTED)) password = "" }
+    JmFeedback(model, state)
     LazyColumn(Modifier.fillMaxSize().imePadding(), state = navigation.scroll, contentPadding = SettingsPagePadding, verticalArrangement = SettingsSectionSpacing) {
-        item { SettingsHeading(navigation.title("JMComic"), "", navigation::back) }
-        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, com.flux.manga.data.SourceKind.JM) }
+        item {
+            SettingsHeading(navigation.title("JMComic"), "", navigation::back, actions = {
+                if (state.busy) SettingsTextButton(model::stop) { Text("取消请求") }
+            })
+        }
         sourceSettingsOverview(navigation,
             account = if (!state.ready) "账号状态待读取" else state.settings.account?.let { "已保存会话 · ${it.username}" } ?: "未登录 · 可匿名阅读",
             imports = favorites, importSummary = "全部收藏或按文件夹导入", connectionSummary = "API 自动选线与图片线路",
             importEnabled = state.ready && !state.busy && state.settings.account != null)
-        item { JmFeedback(model, state) }
+        if (navigation.section == SourceSettingsSection.OVERVIEW) item("source-network") { SourceNetworkSettings(session, com.flux.manga.data.SourceKind.JM) }
         if (navigation.section == SourceSettingsSection.CONNECTION) item { SettingsPanel {
             Text("首选 API 线路 · 不可用时自动切换")
             JM_APIS.forEach { host -> SettingsChoiceRow(if (host == "www.cdngwc.cc") "$host（旧线路）" else host,
@@ -306,16 +311,14 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
                 state.settings.account != null -> "已保存登录会话"
                 else -> "未登录 · 可匿名搜索和阅读"
             }, "收藏文件夹与收藏作品", state.settings.account?.username.orEmpty())
-            SettingsButton({ webLogin = true }, enabled = state.ready && !state.busy, modifier = Modifier.fillMaxWidth()) {
-                Text("应用内网页登录 / 注册")
-            }
+            AccountWebButton(state.ready && !state.busy) { webLogin = true }
             Text("登录后连接账号与收藏；确认成功后进入原收藏导入页。", style = MaterialTheme.typography.bodySmall)
-            SettingsDisclosure("API 账号连接") {
+            SettingsDisclosure("其他登录方式", "账号和密码") {
                 SettingsTextField(username, { username = it }, Modifier.fillMaxWidth(), label = { Text("账号") }, enabled = !state.busy)
                 SettingsTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(), enabled = !state.busy)
                 SettingsButton(feedbackAttempt({ model.login(username, password); password = "" }), enabled = state.ready && !state.busy && username.isNotBlank() && password.isNotEmpty()) { Text("登录") }
             }
-            if (state.settings.account != null) SettingsTextButton(model::logout, enabled = !state.busy) { Text("退出账号 · 保留书库") }
+            if (state.settings.account != null) SettingsTextButton(model::logout, enabled = !state.busy) { Text("退出登录 · 保留书库") }
             Text("登录信息加密保存，自动或手动切换 API 线路保留账号；会话失效时才需重新登录。", style = MaterialTheme.typography.bodySmall)
         } }
         if (navigation.section == SourceSettingsSection.ACCOUNT) item("library-import") { SourceLibraryImportCard("全部收藏或按文件夹导入；已有书目与阅读进度保留。",
@@ -333,32 +336,49 @@ internal class JmModel(app: Application, private val session: WorldSession, priv
     read: (String) -> Unit, tag: (String) -> Unit, download: () -> Unit = {}, searchAuthor: ((String) -> Unit)? = null) {
     val model = jmModel(session, source); val state by model.state.collectAsStateWithLifecycle()
     LaunchedEffect(state.ready, state.source, state.settings) { if (state.ready && state.detail == null) model.detail(id, useRecent = true) }
-    ReferenceRefreshColumn(modifier = Modifier.fillMaxSize(), refreshing = state.busy, refresh = { model.detail(id) },
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { DetailHeading(back, sourceName = discoverySourceName(source)) }
+    val refreshing = state.busy && !state.savingFavorite
+    ReadRefreshErrorToast(state.detail != null, refreshing, state.detailError, { model.detail(id) })
+    if (state.detail != null && state.detailError == null) JmFeedback(model, state)
+    ReferenceRefreshColumn(modifier = Modifier.fillMaxSize().readingPageAmbientBackdrop(), refreshing = refreshing,
+        refresh = { model.detail(id) }, refreshEnabled = !state.savingFavorite,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            DetailHeading(back, actions = {
+                if (refreshing && state.detail != null) TextButton(model::stop) { Text("取消请求") }
+            })
+        }
         if (!readContentLayout(state.detail != null, state.busy, state.detailError ?: state.message.takeIf { state.error && state.detail == null }, { model.detail(id) }, detail = true, cancel = model::stop)) {
             item("offline-entry") { TextButton(download) { Text("加密下载与离线章节") } }
             return@ReferenceRefreshColumn
         }
-        item { JmFeedback(model, state) }
         state.detail?.let { book ->
-            item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DetailHero(book.title, { PrivateSourceCover(session, source, book.id, book.title, coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(it, id) } }, tags = {
-                    WorkTags(book.tags.map { it to it }) { value, _ -> tag(value) }
-                }) {
+            val entries = book.chapters.mapIndexed { index, chapter ->
+                DetailCatalogEntry(chapter.id, chapterTitle(chapter.title, index + 1))
+            }
+            item("hero") {
+                DetailHero(book.title, cover = {
+                    PrivateSourceCover(session, source, book.id, book.title,
+                        coverRatio = ReadingSurfaceStyle.detailArtworkRatio) { model.cover(it, id) }
+                }, sourceName = discoverySourceName(source), updateLine = listOfNotNull(
+                    if (book.chapters.size > 1) "共 ${book.chapters.size} 章" else null,
+                    book.updatedAt.takeIf(String::isNotBlank)?.let { updateDate(it, " 更新") }?.takeUnless { it == "日期未提供" }
+                ).joinToString(" · ")) {
                     DetailAuthors(book.author.split(" / ").map { it to it }, searchAuthor)
-                    if (book.updatedAt.isNotBlank()) DetailInfoText(updateDate(book.updatedAt, "更新"), style = MaterialTheme.typography.bodySmall)
-                    if (book.chapters.size > 1) DetailInfoText("${book.chapters.size} 章", style = MaterialTheme.typography.bodySmall)
                 }
-                DetailActions(state.favorite, state.busy, toggleFavorite = model::favorite, download = download,
+            }
+            item("actions") {
+                DetailActions(state.favorite, state.savingFavorite, favoriteEnabled = !state.busy,
+                    toggleFavorite = model::favorite, download = download,
                     read = { (state.resume ?: book.chapters.firstOrNull()?.id)?.let(read) },
                     canRead = state.resume != null || book.chapters.isNotEmpty(), hasProgress = state.resume != null,
                     description = book.description, descriptionIdentity = "$source:${book.id}",
-                    readingPosition = readingPosition(state.progress, book.chapters.mapIndexed { index, chapter -> DetailCatalogEntry(chapter.id, chapterTitle(chapter.title, index + 1)) }))
-            } }
-            if (book.chapters.size > 1) item { RecordedDetailCatalog(session, source, id,
-                book.chapters.mapIndexed { index, chapter -> DetailCatalogEntry(chapter.id, chapterTitle(chapter.title, index + 1)) }, state.resume, read) }
-
+                    readingPosition = readingPosition(state.progress, entries),
+                    tags = { WorkTags(book.tags.map { it to it }) { value, _ -> tag(value) } })
+            }
+            if (entries.size > 1) item("directory:$source:$id") {
+                RecordedDetailCatalog(session, source, id, entries, state.resume, read)
+            }
         }
     }
 }

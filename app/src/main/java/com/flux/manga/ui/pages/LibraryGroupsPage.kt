@@ -3,6 +3,8 @@ package com.flux.manga.ui.pages
 import android.app.Application
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -46,7 +48,7 @@ internal fun LibraryGroupsPage(session: WorldSession, bookKey: String?, back: ()
     val library by shelf.state.collectAsStateWithLifecycle()
     val identity by session.identity.collectAsStateWithLifecycle()
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    LaunchedEffect(lifecycle) { if (lifecycle == Lifecycle.State.RESUMED) { model.refresh(); shelf.refresh() } }
+    LaunchedEffect(lifecycle) { if (lifecycle == Lifecycle.State.RESUMED) { model.refresh(); shelf.refresh(silent = true) } }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var creating by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -89,7 +91,7 @@ internal fun LibraryGroupsPage(session: WorldSession, bookKey: String?, back: ()
             if (identity.world != PrototypeWorld.SFW) Text("分组与作品关联仅保存在当前空间。")
         }
         if (selectedGroup == null) {
-            item { TextButton(onClick = { creating = true; name = ""; editing = UUID.randomUUID().toString() }, enabled = editable) { Text("新建分组") } }
+            item { SettingsButton(onClick = { creating = true; name = ""; editing = UUID.randomUUID().toString() }, enabled = editable) { Text("新建分组") } }
             if (state.ready && state.tags.isEmpty()) item { Text("还没有自定义分组") }
             items(state.tags, key = { it.id }) { row ->
                 SettingsPanel {
@@ -99,7 +101,7 @@ internal fun LibraryGroupsPage(session: WorldSession, bookKey: String?, back: ()
                             Row(Modifier.weight(1f).heightIn(min = 48.dp).toggleable(linked, enabled = canAssociate && book != null,
                                 role = Role.Checkbox, onValueChange = { if (book != null) model.associate(row.id, book, it) }),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(linked, null, enabled = canAssociate && book != null)
+                                SelectionMark(linked, enabled = canAssociate && book != null)
                                 Column(Modifier.weight(1f)) {
                                     Text(row.name, style = MaterialTheme.typography.titleMedium)
                                     Text(if (linked) "已加入" else "未加入", style = MaterialTheme.typography.bodySmall,
@@ -111,16 +113,16 @@ internal fun LibraryGroupsPage(session: WorldSession, bookKey: String?, back: ()
                             .heightIn(min = 48.dp), verticalArrangement = Arrangement.Center) {
                             Text(row.name, style = MaterialTheme.typography.titleMedium)
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("编辑书目", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("管理书目", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 SettingsChevron(modifier = Modifier.size(16.dp))
                             }
                         }
                         Box {
                             ReferenceActionsButton("分组操作：${row.name}", { menuGroup = row.id })
-                            DropdownMenu(expanded = menuGroup == row.id, onDismissRequest = { menuGroup = null }) {
-                                DropdownMenuItem(text = { Text("重命名") }, enabled = editable,
+                            PageMenu(expanded = menuGroup == row.id, onDismissRequest = { menuGroup = null }) {
+                                PageMenuItem(text = { Text("重命名") }, enabled = editable,
                                     onClick = { menuGroup = null; creating = false; name = row.name; editing = row.id })
-                                DropdownMenuItem(text = { Text("删除分组") }, enabled = editable,
+                                PageMenuItem(text = { Text("删除分组") }, destructive = true, enabled = editable,
                                     onClick = { menuGroup = null; deleting = row.id })
                             }
                         }
@@ -129,7 +131,7 @@ internal fun LibraryGroupsPage(session: WorldSession, bookKey: String?, back: ()
             }
         } else if (group != null) {
             selectionHeader("group-selection") { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (batchMode) "批量选择 · 确认加入或移出后保存" else "勾选即保存 · 包含未收藏书目",
+                Text(if (batchMode) "确认加入或移出后保存" else "点击书目即可加入或移出分组",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LibraryQueryField(query, { query = it }, "group-book-query")
                 Text("${displayed.size} 部匹配" + if (batchMode) " · 已选 ${selectedKeys.size} 部" else "",
@@ -154,19 +156,21 @@ internal fun LibraryGroupsPage(session: WorldSession, bookKey: String?, back: ()
             items(displayed, key = { it.stableKey }) { row ->
                 val checked = if (batchMode) row.stableKey in selectedKeys else row.stableKey in members
                 Column {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(checked, enabled = canAssociate,
+                    Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+                        .background(if (checked) MaterialTheme.colorScheme.primaryContainer else ReadingSurfaceStyle.card)
+                        .heightIn(min = 64.dp).toggleable(checked, enabled = canAssociate,
                         role = Role.Checkbox, onValueChange = { value ->
                             if (batchMode) selectedKeys = if (value) (selectedKeys + row.stableKey).distinct() else selectedKeys - row.stableKey
                             else model.associate(group.id, row, value)
                         }), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked, null, enabled = canAssociate)
+                        Spacer(Modifier.width(6.dp))
+                        SelectionMark(checked, enabled = canAssociate)
                         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                            Text(row.title, style = MaterialTheme.typography.titleMedium)
+                            Text(row.title, style = ReadingSurfaceStyle.bookTitle)
                             Text((if (batchMode) "批量选择 · " else "") + if (row.stableKey in members) "已在分组" else "未加入分组", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
         }
@@ -194,4 +198,61 @@ internal fun LibraryGroupsPage(session: WorldSession, bookKey: String?, back: ()
             if (group != null && rows.size == selectedKeys.size) model.associateMany(group.id, rows, adding) { batch = null; selectedKeys = emptyList(); selecting = false }
         }, enabled = canAssociate && group != null && selectedKeys.all { key -> library.books.any { it.stableKey == key } }) },
         dismissButton = { TextButton(onClick = { batch = null }, enabled = !state.busy) { Text("取消") } }) }
+}
+
+/** Loads group data only when requested and uses the current space's existing membership transaction. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ShelfGroupSheet(session: WorldSession, books: List<ShelfBook>, canEdit: Boolean,
+    dismiss: () -> Unit, done: () -> Unit) {
+    val model = libraryGroupsModel(session)
+    val state by model.state.collectAsStateWithLifecycle()
+    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
+    var creating by rememberSaveable { mutableStateOf<String?>(null) }
+    var name by rememberSaveable { mutableStateOf("") }
+    val group = state.tags.firstOrNull { it.id == chosen }
+    val editable = state.ready && !state.busy && canEdit
+    val applicable = editable && group != null && creating == null && books.size in 1..10000
+    val members = remember(books, group, state.links) {
+        if (group == null) 0 else groupedShelfBooks(books, TagSnapshot(state.tags, state.links),
+            group.id, session.identity.value.world).size
+    }
+    ReferenceSheet(onDismissRequest = { if (!state.busy) dismiss() }, title = { Text("批量整理 · ${books.size} 部") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("选择分组", style = MaterialTheme.typography.titleMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.tags.forEach { tag ->
+                        SettingsFilterChip(chosen == tag.id, { chosen = tag.id; creating = null },
+                            label = { Text(tag.name) }, enabled = editable)
+                    }
+                    SettingsFilterChip(creating != null, { chosen = null; creating = UUID.randomUUID().toString() },
+                        label = { Text("＋ 新建分组") }, enabled = editable)
+                }
+                creating?.let { id ->
+                    SettingsTextField(name, { name = it }, enabled = editable, singleLine = true,
+                        label = { Text("分组名称（最多 40 字）") })
+                    SettingsOutlinedButton({
+                        model.save(id, name, true) { chosen = id; creating = null; name = "" }
+                    }, enabled = editable && name.isNotBlank()) { Text("创建并选中") }
+                }
+                if (group != null) Text("已选作品中有 $members 部在「${group.name}」里",
+                    style = MaterialTheme.typography.bodyMedium)
+                Text("只更改当前分组，保留收藏、阅读进度和原文件。", style = MaterialTheme.typography.bodySmall,
+                    color = ReadingSurfaceStyle.muted)
+                if (!canEdit) Text("书目尚未核对完成，请返回书库刷新后重试。")
+                if (books.size > 10000) Text("一次最多整理 10000 部作品")
+                if (state.busy) RequestLoading()
+                state.error?.let { RequestFeedback(it, color = MaterialTheme.colorScheme.error) }
+                if (!state.ready && !state.busy) SettingsTextButton(model::refresh) { Text("重新读取分组") }
+            }
+        }, confirmButton = {
+            SettingsButton({ group?.let { model.associateMany(it.id, books, true, done) } },
+                enabled = applicable && members < books.size) { Text("加入分组") }
+        }, dismissButton = {
+            SettingsTextButton(dismiss, enabled = !state.busy) { Text("取消") }
+            SettingsTextButton({ group?.let { model.associateMany(it.id, books, false, done) } },
+                enabled = applicable && members > 0) { Text("移出分组") }
+        })
 }

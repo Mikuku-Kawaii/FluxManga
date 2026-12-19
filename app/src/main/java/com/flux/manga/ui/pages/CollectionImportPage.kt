@@ -1,8 +1,6 @@
 package com.flux.manga.ui.pages
 
-import com.flux.manga.R
 
-import com.flux.manga.ui.LucideIcon
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -98,7 +96,8 @@ internal fun CollectionImportPage(
                                 }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     listOf("ALL" to "全部", "NEW" to "未入库", "SAVED" to "已入库").forEach { (value, label) ->
-                                        ShelfTextButton(label, { filter = value }, !busy && (value == "ALL" || saved != null), selected = filter == value)
+                                        SettingsFilterChip(filter == value, { filter = value }, label = { Text(label) },
+                                            enabled = !busy && (value == "ALL" || saved != null))
                                     }
                                 }
                                 if (selecting) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -156,21 +155,22 @@ internal fun CollectionImportPage(
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (favorite != null) SettingsSwitchRow("导入后加入收藏", "只影响新书目", favorite, changeFavorite, enabled = !busy)
             information?.let { SettingsDisclosure("补齐作品资料") { BookInformationPanel(it, enabled = !busy) } }
-            SettingsTextButton({ menu = false; login() }, enabled = !busy) { Text("账号设置") }
+            SettingsTextButton({ menu = false; login() }, enabled = !busy) { Text("账号与登录") }
             options()
         } }, confirmButton = { SettingsTextButton({ menu = false }) { Text("完成") } })
 }
 
 @Composable
 internal fun ImportScopePicker(current: String, choices: List<Pair<String, String>>, enabled: Boolean, choose: (String) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    SettingsTextButton({ expanded = true }, enabled = enabled) {
-        Text(choices.firstOrNull { it.first == current }?.second ?: "收藏分类")
-        LucideIcon(R.drawable.lucide_chevron_down, Modifier.size(16.dp))
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("收藏范围", style = MaterialTheme.typography.titleMedium)
+        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(choices.size) { index ->
+                val (id, label) = choices[index]
+                SettingsFilterChip(current == id, { choose(id) }, label = {
+                    Text(label, Modifier.widthIn(max = 230.dp))
+                }, enabled = enabled)
+            }
+        }
     }
-    if (expanded) ReferenceSheet(onDismissRequest = { expanded = false }, title = { Text("收藏范围") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            choices.forEach { (id, label) -> SettingsChoiceRow(label, current == id,
-                { expanded = false; choose(id) }, enabled = enabled) }
-        } }, confirmButton = { SettingsTextButton({ expanded = false }) { Text("关闭") } })
 }
